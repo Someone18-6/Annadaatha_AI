@@ -1,0 +1,7 @@
+knowledge load (ms): 8.2 22 documents
+retrieval.search [en]: {'n': 200, 'median_ms': 2.267, 'p95_ms': 2.417}
+retrieval.search [te]: {'n': 200, 'median_ms': 2.208, 'p95_ms': 2.315}
+retrieval.search [ta]: {'n': 200, 'median_ms': 2.22, 'p95_ms': 2.317}
+full offline chat turn (DB + context + rule-based answer), te: {'n': 100, 'median_ms': 7.11, 'p95_ms': 8.008}
+tts.validate_wav strict, 3 s of 24 kHz audio: {'n': 50, 'median_ms': 6.162, 'p95_ms': 6.606}
+8 concurrent farmers x 25 turns: 1.18 s, errors: 0

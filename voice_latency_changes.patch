@@ -1,0 +1,323 @@
+diff --git a/backend/app/main.py b/backend/app/main.py
+index 302e74c..cc77762 100644
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -178,6 +178,7 @@ class ClientTimings(BaseModel):
+     session: str | None = None; language: str | None = None
+     record_end_to_transcript_ms: int | None = None; transcript_to_reply_ms: int | None = None
+     reply_to_first_audio_ms: int | None = None; total_ms: int | None = None; voice: str | None = None
++    phase: str | None = None; vad_silence_ms: int | None = None; record_ms: int | None = None; ended_by: str | None = None; uncertain: bool | None = None   # voice-stage measurement fields
+     text_visible_ms: int | None = None; tts_generation_ms: int | None = None; playback_ms: int | None = None   # voice = engine used: device | mithi | text
+ 
+ @app.post("/api/metrics")
+diff --git a/backend/app/speech.py b/backend/app/speech.py
+index a5f780c..fbe41cd 100644
+--- a/backend/app/speech.py
++++ b/backend/app/speech.py
+@@ -115,6 +115,8 @@ def ranked(info) -> list:
+         return []
+     return sorted(sub, key=lambda item: -item[1])
+ 
++def _round(v): return round(v, 2) if isinstance(v, (int, float)) else None
++
+ class AudioError(Exception): pass
+ 
+ # ---- Phase 1: empty / silent recordings are a normal event, never a server error ----
+@@ -227,7 +229,7 @@ def _transcribe(data: bytes, suffix: str = ".webm", language: str | None = None)
+         os.unlink(p)
+     timings = {"model_ms": t_model, "decode_ms": t_decode, "whisper_ms": t_whisper, "passes": passes, "total_ms": round((time.perf_counter() - t0) * 1000)}
+     # NOTE: transcript TEXT is never logged (farmer speech is personal data); only numbers and codes are.
+-    timing.emit("transcribe", language=lang, forced=forced, confidence=conf, transcript_confidence=tconf, avg_logprob=stats.get("avg_logprob"), no_speech_prob=stats.get("no_speech_prob"), uncertain=uncertain, reason=reason, script_retry=retried, audio_s=dur, **timings)
++    timing.emit("transcribe", language=lang, forced=forced, confidence=conf, transcript_confidence=tconf, avg_logprob=stats.get("avg_logprob"), no_speech_prob=stats.get("no_speech_prob"), uncertain=uncertain, reason=reason, script_retry=retried, audio_s=dur, speech_s=_round(getattr(info, "duration_after_vad", None)), whisper_model=os.getenv("WHISPER_MODEL", "base"), beam=BEAM, **timings)
+     diag = {"audio_seconds": dur, "segments": stats.get("segments"), "script_retry_used": retried, "rejected_script_letters": seen_scripts if reason == "wrong_script" else None}
+     return {"text": text, "language": lang, "confidence": None if conf is None else round(conf, 3), "uncertain": uncertain, "forced": forced,
+             "candidates": cands, "reason": reason, "message": MESSAGES.get(reason) if reason else None, "timings": timings,
+diff --git a/backend/test_app.py b/backend/test_app.py
+index 31f8ef3..0acbd2d 100644
+--- a/backend/test_app.py
++++ b/backend/test_app.py
+@@ -395,6 +395,15 @@ def test_timing_logs_are_structured_json(monkeypatch, caplog, tmp_path):
+ def test_client_metrics_endpoint():
+     assert c.post("/api/metrics", json={"language": "te", "total_ms": 4200, "reply_to_first_audio_ms": 1500}).json() == {"ok": True}
+ 
++def test_client_metrics_accepts_and_logs_voice_stage_fields(caplog):
++    """Measurement only: the browser reports how long it waited after the last voiced frame (vad_silence_ms) and how the recording ended."""
++    import logging
++    caplog.set_level(logging.INFO, logger="annadata.timing")
++    r = c.post("/api/metrics", json={"phase": "voice_stt", "language": "te", "vad_silence_ms": 1512, "record_ms": 4300, "ended_by": "silence", "record_end_to_transcript_ms": 2100, "uncertain": False})
++    assert r.json() == {"ok": True}
++    line = next(json.loads(m) for m in caplog.messages if '"stage": "client"' in m and "vad_silence_ms" in m)
++    assert line["vad_silence_ms"] == 1512 and line["ended_by"] == "silence" and line["record_end_to_transcript_ms"] == 2100 and line["uncertain"] is False and line["phase"] == "voice_stt"
++
+ # ---------- Groq client: streaming, first-token timing, reasoning effort, optional-parameter retry, empty replies ----------
+ def _sse_server(events_fn, seen):
+     def handler(h):
+diff --git a/docs/VOICE_LATENCY_AUDIT.md b/docs/VOICE_LATENCY_AUDIT.md
+new file mode 100644
+index 0000000..a2b5a49
+--- /dev/null
++++ b/docs/VOICE_LATENCY_AUDIT.md
+@@ -0,0 +1,62 @@
++# Voice understanding latency: audit (Phases 1-2)
++
++Scope: farmer stops speaking -> AI understands -> reply text starts. TTS is deliberately out of scope.
++Status: **audited from code; measured only where stated. Whisper and Groq could not be run in the audit environment (no model download, no network), so no Whisper/LLM timing is claimed here.** `scripts/voice_probe.py` produces those numbers on your machine.
++
++## Pipeline as the code runs it (in order)
++| # | Stage | Where | Fixed or variable | Evidence |
++|---|---|---|---|---|
++| 1 | Browser waits for silence | `useVoice.ts` `SILENCE_MS = 1500` (+ 400 ms noise calibration at start, 2.5x floor threshold) | **Fixed 1.5 s added to every auto-ended utterance** | Constant in code. Not a model cost. |
++| 2 | Whole recording uploaded after stop | `api.transcribe` multipart | Variable (size, network) | Not streamed; upload starts only after stage 1. |
++| 3 | Server decode (ffmpeg/av) | `speech._decode` | Small | Logged as `decode_ms` |
++| 4 | Whisper (forced language, so **no** detection pass) | `speech._run`: `beam_size=5`, `vad_filter=True` (second model: Silero), model from `WHISPER_MODEL` (your `.env`: `small`; code default `base`), int8 CPU | Variable, likely the largest compute cost | Logged `whisper_ms`; unmeasured here |
++| 5 | **Second Whisper pass** if the script is wrong (Telugu written as Tamil etc.) | `speech._transcribe` `SCRIPT_RETRY` | Doubles stage 4 for those clips | Logged `passes`; unmeasured here |
++| 6 | **Review screen** when `uncertain` (low avg_logprob < 0.40 -> `exp`, high no_speech, or a retry happened) | `speech.doubtful`, `Home.tsx` `setReview` | Human wait: the farmer must confirm before any answer | Thresholds are documented as *uncalibrated*; how often they fire for te/ta/kn/ml is unmeasured |
++| 7 | LLM call 1 "understand" (JSON, non-streamed, `max_tokens 700`) | `convo.analyze` | Variable | Must finish completely before call 2 starts |
++| 8 | Retrieval | `retrieval.search_semantic` | **Measured: median 3.3 ms, p95 4.7 ms** (22 docs, 300 runs) | Not a bottleneck |
++| 9 | LLM call 2 "answer" (JSON, non-streamed, `max_tokens 900`), up to 2 attempts if the safety validator rejects | `convo.answer` / `respond` | Variable; Indic scripts cost many tokens per word (general knowledge, not measured here) | Reply text is shown only after the full JSON and safety check |
++| 10 | Request sequencing in the browser | `Home.tsx` `ask` | Correct: one question at a time, no duplicate calls found | Code reading |
++
++## What is established vs. suspected
++**Established by the code (not a hypothesis):**
++- Every voice turn pays a fixed 1.5 s of silence wait before any work starts (stage 1).
++- The two LLM calls are strictly serial and neither streams (`json_mode` forces `stream=false` in `llm.complete`), so the farmer's wait is `understand + answer` in full, plus a third call whenever the safety check rejects a draft.
++- Retrieval, DB and request handling are negligible (milliseconds).
++- No duplicate Whisper language detection occurs when a language is selected (`DIAG_DETECT` defaults off; selection is passed to Whisper).
++
++**Suspected, needs your numbers before any change:**
++- Whisper `small` + beam 5 + Silero VAD on a Docker CPU for te/ta/kn/ml (stage 4).
++- How often the script retry (stage 5) and the review screen (stage 6) trigger for Dravidian languages.
++- Share of the total taken by the two LLM calls (stage 7 + 9) against Whisper.
++
++## Measurement added in this change (no behaviour change)
++- Browser reports `vad_silence_ms`, `record_ms`, `ended_by`, `record_end_to_transcript_ms`, `transcript_to_reply_ms`, `uncertain` to `/api/metrics` (previously the browser never reported the speech-to-text or chat wait).
++- Server `transcribe` log now also carries `speech_s` (audio left after Whisper's VAD), `whisper_model`, `beam`.
++- `scripts/voice_probe.py`: per-clip, per-language table of stt wall time vs server compute, passes, uncertain rate, and the understand/llm split of `/api/chat`.
++
++## How to get the numbers (about 10 minutes)
++1. Put 5+ real clips per language in `audio_samples/<lang>/` (te and ta first; 3-15 s; your own voice is fine; not TTS audio).
++2. `docker compose up -d --build`, then `python scripts/voice_probe.py --base http://localhost:8080 --repeat 3`
++3. Use the app with the mic for a few turns, then `docker compose logs backend --no-log-prefix > backend.log` and `python scripts/latency_report.py backend.log`.
++Send me `voice_probe_report.json` (numbers only) and the latency report.
++
++## Candidate changes, to be chosen by the measurements (not applied)
++| Candidate | Helps if the numbers show | Risk to manage |
++|---|---|---|
++| Lower `SILENCE_MS` (e.g. 1500 -> ~900-1000) with a longer grace after short utterances | stage 1 is the biggest share (it is a flat 1.5 s) | Cutting off farmers who pause mid-sentence; validate on pause clips |
++| Stream the "answer" call and show text as it arrives (safety check on the completed text still gates speech) | stage 9 dominates | Must keep the safety validator authoritative |
++| Run retrieval-independent work in parallel / merge understand+answer for simple turns | stages 7+9 dominate | Understanding quality; needs the eval set in `eval/` |
++| Smaller/faster model for the understand step (`GROQ_UNDERSTAND_MODEL` already supported) | stage 7 is large | Understanding quality on code-mixed Telugu/Tamil |
++| Whisper: tune beam/VAD parameters, or `small` vs `base`, or pass a language prompt only on retry (already the case) | stage 4/5 dominate | Accuracy; measure CER with `scripts/whisper_audio_eval.py` |
++| Skip the review gate for moderately confident transcripts | stage 6 fires often | Wrong text answered without confirmation; needs calibration on real clips |
++
++## Test status (this environment)
++- Backend: 286 passed, 1 skipped, **5 failed - the same 5 fail before my change** (`test_mithi_wiring_with_fake_module`, `test_crop_switch_resets_memory_and_history`, `test_mithi_initialised_once_and_repeat_requests_hit_the_cache`, `test_preload_warms_every_language_once`, `test_timing_logs_are_structured_json`).
++- Frontend: 46 passed, **1 failed - also failing before my change** (welcome greeting text assertion in `Home.test.tsx`); `tsc --noEmit` is clean.
++- New test: `test_client_metrics_accepts_and_logs_voice_stage_fields` (passes).
++- Real-audio suites (`backend/tests_real`) were not run: no recordings and no Whisper weights here.
++
++## Change applied after the audit (code-justified, not yet measured on real speech)
++- `speech/vad.ts` + `hooks/useVoice.ts`: end-of-speech silence is now 1.1 s once the farmer has spoken for 2.5 s or more, and stays 1.5 s for shorter utterances. Maximum saving: 0.4 s per longer question, 0 for short ones. Tunable with `VITE_VAD_SILENCE_SHORT_MS` / `VITE_VAD_SILENCE_LONG_MS`. The real effect on cut-off speech is unmeasured: check `ended_by` / `vad_silence_ms` and the transcripts of long questions with pauses.
++- Deliberately NOT done: streaming the answer (the reply sits inside JSON and must pass `safety.validate` before anyone sees it); merging the two LLM calls; Whisper, review-gate or model changes (need the probe numbers).
++- Tests: `speech/vad.test.ts` (6 mocked logic tests; no audio). Frontend 52 passed, 1 failed (the same welcome-text failure that existed before).
+diff --git a/frontend/src/hooks/useVoice.ts b/frontend/src/hooks/useVoice.ts
+index fb3784c..01f37cb 100644
+--- a/frontend/src/hooks/useVoice.ts
++++ b/frontend/src/hooks/useVoice.ts
+@@ -1,15 +1,19 @@
+ import { useCallback, useEffect, useRef, useState } from 'react'
+-import { median, speechThreshold } from '../speech/vad'
++import { endedBySilence, median, SILENCE_LONG_MS, SILENCE_SHORT_MS, speechThreshold } from '../speech/vad'
+ 
+ export type VoiceState = 'idle' | 'requesting' | 'listening' | 'processing' | 'error'
+ 
+ // Voice-activity detection: RMS energy from an AnalyserNode. The noise floor is the MEDIAN of the first 400 ms (the old code used the MAX, so a farmer who started speaking at
+-// once raised the floor and was then "not heard"). Recording ends after 1.5 s of silence following detected speech. The server runs its own VAD + silence checks, so a
++// once raised the floor and was then "not heard"). Recording ends after 1.5 s of silence following a short utterance, 1.1 s after a longer one (speech/vad.ts). The server runs its own VAD + silence checks, so a
+ // recording the farmer ends MANUALLY is always sent: the browser must not discard audio the backend could have transcribed.
+-const SILENCE_MS = 1500, NO_SPEECH_MS = 9000, MAX_MS = 60000, MIN_SPEECH_MS = 300, MIN_SEND_MS = 500
++const envMs = (v: unknown, d: number) => { const n = Number(v); return Number.isFinite(n) && n >= 300 && n <= 5000 ? n : d }
++const SHORT_MS = envMs(import.meta.env.VITE_VAD_SILENCE_SHORT_MS, SILENCE_SHORT_MS), LONG_MS = envMs(import.meta.env.VITE_VAD_SILENCE_LONG_MS, SILENCE_LONG_MS)
++const NO_SPEECH_MS = 9000, MAX_MS = 60000, MIN_SPEECH_MS = 300, MIN_SEND_MS = 500
+ 
+ /** Errors are CODES (messages.ts keys); VoiceStatus shows them in the farmer's language. Unknown text is shown as is. */
+-export function useVoice(onAudio: (blob: Blob) => Promise<void>) {
++/** Measurement only (no behaviour): how the recording ended and how long the browser waited after the last voiced frame before it stopped. */
++export interface RecordMeta { endedBy: 'silence' | 'manual' | 'max'; silenceMs: number; recordMs: number }
++export function useVoice(onAudio: (blob: Blob, meta: RecordMeta) => Promise<void>) {
+   const [state, setState] = useState<VoiceState>('idle')
+   const [level, setLevel] = useState(0)
+   const [seconds, setSeconds] = useState(0)
+@@ -36,6 +40,7 @@ export function useVoice(onAudio: (blob: Blob) => Promise<void>) {
+     const buf = new Float32Array(an.fftSize)
+     const calib: number[] = []
+     let floor = 0, spoke = false, speechMs = 0, lastVoice = 0, prev = 0, raf = 0, done = false, submit = false, reason: string | undefined
++    let endedBy: RecordMeta['endedBy'] = 'manual', silenceMs = 0
+     const t0 = performance.now()
+     const timer = window.setInterval(() => setSeconds(Math.floor((performance.now() - t0) / 1000)), 250)
+ 
+@@ -50,7 +55,7 @@ export function useVoice(onAudio: (blob: Blob) => Promise<void>) {
+       if (!submit) { busy.current = false; if (reason) { setError(reason); setState('error') } else setState('idle'); return }
+       if (!spoke && lengthMs < MIN_SEND_MS) { busy.current = false; setError('notHeard'); setState('error'); return }
+       setState('processing')
+-      try { await cb.current(new Blob(chunks, { type: rec.mimeType })); setState('idle') }
++      try { await cb.current(new Blob(chunks, { type: rec.mimeType }), { endedBy, silenceMs: Math.round(silenceMs), recordMs: Math.round(lengthMs) }); setState('idle') }
+       catch (e: any) { setError(e?.code ?? e?.message ?? 'generic'); setState('error') }
+       finally { busy.current = false }
+     }
+@@ -63,10 +68,10 @@ export function useVoice(onAudio: (blob: Blob) => Promise<void>) {
+       if (now < 400) { calib.push(rms); floor = median(calib) }
+       else {
+         if (rms > speechThreshold(floor)) { spoke = true; speechMs += dt; lastVoice = now }
+-        else if (spoke && speechMs >= MIN_SPEECH_MS && now - lastVoice > SILENCE_MS) { finish(true); return }
++        else if (endedBySilence({ spoke, speechMs, sinceVoiceMs: now - lastVoice, minSpeechMs: MIN_SPEECH_MS, short: SHORT_MS, long: LONG_MS })) { endedBy = 'silence'; silenceMs = now - lastVoice; finish(true); return }
+         else if (!spoke && now > NO_SPEECH_MS) { finish(false, 'notHeard'); return }
+       }
+-      if (now > MAX_MS) { finish(true); return }
++      if (now > MAX_MS) { endedBy = 'max'; finish(true); return }
+       raf = requestAnimationFrame(tick)
+     }
+     rec.start(); setState('listening'); raf = requestAnimationFrame(tick)
+diff --git a/frontend/src/pages/Home.tsx b/frontend/src/pages/Home.tsx
+index 4d8ab3a..a0d4382 100644
+--- a/frontend/src/pages/Home.tsx
++++ b/frontend/src/pages/Home.tsx
+@@ -45,15 +45,19 @@ export default function Home({
+     const lang = opts?.language ?? language           // the SELECTED language always drives the request; detection is diagnostic only
+     const seq = ++askSeq.current
+     speaker.stop()                                     // an earlier answer must not keep talking over a new question
++    const tChat = performance.now()
+     const m = await chat.send(t, lang, viaVoice, opts?.detectedLanguage ?? undefined)
++    if (viaVoice) api.metrics?.({ phase: 'voice_chat', language: lang, transcript_to_reply_ms: Math.round(performance.now() - tChat) })   // measurement only
+     if (!m || seq !== askSeq.current) return           // failed, or a newer question already replaced this answer: never speak an obsolete one
+     // The text is already on screen here. Speech is started without awaiting, so it can never delay or block the conversation.
+     if (autoSpeakRef.current) void speaker.speak(m.id, m.text, m.responseLanguage ?? m.language ?? lang, m.speechChunks)
+   }
+ 
+-  const voice = useVoice(async blob => {
++  const voice = useVoice(async (blob, meta) => {
+     const spoken = recLang.current
++    const tStt = performance.now()
+     const r = await api.transcribe(blob, spoken)       // forced into Whisper: the selected language, never 'auto'
++    api.metrics?.({ phase: 'voice_stt', language: spoken, vad_silence_ms: meta?.silenceMs, record_ms: meta?.recordMs, ended_by: meta?.endedBy, record_end_to_transcript_ms: Math.round(performance.now() - tStt), uncertain: r.uncertain || !!r.languageMismatch })   // measurement only
+     if (!r.text) throw new CodedError(REASON_KEY[r.reason ?? ''] ?? 'notHeard')       // shown in the farmer's language, chosen by the server's reason code
+     if (r.uncertain || r.languageMismatch) {           // server verdict from real Whisper signals; keep the metadata for the review step
+       setReview({ text: r.text, selectedLanguage: spoken, detectedLanguage: r.detectedLanguage, transcriptConfidence: r.transcriptConfidence, languageMismatch: r.languageMismatch })
+diff --git a/frontend/src/speech/vad.test.ts b/frontend/src/speech/vad.test.ts
+new file mode 100644
+index 0000000..f887f93
+--- /dev/null
++++ b/frontend/src/speech/vad.test.ts
+@@ -0,0 +1,22 @@
++import { describe, expect, it } from 'vitest'
++import { endedBySilence, silenceNeededMs, SILENCE_LONG_MS, SILENCE_SHORT_MS } from './vad'
++
++// MOCKED logic tests of the end-of-speech rule (pure functions, no microphone, no real audio).
++const end = (speechMs: number, sinceVoiceMs: number, spoke = true) => endedBySilence({ spoke, speechMs, sinceVoiceMs, minSpeechMs: 300 })
++
++describe('end-of-speech rule', () => {
++  it('a long question ends sooner than before (1.1 s instead of 1.5 s)', () => {
++    expect(end(4000, SILENCE_LONG_MS - 50)).toBe(false); expect(end(4000, SILENCE_LONG_MS + 50)).toBe(true); expect(end(4000, 1300)).toBe(true)
++  })
++  it('a short utterance keeps the full 1.5 s grace, so a hesitation is not cut off', () => {
++    expect(end(1200, 1300)).toBe(false); expect(end(1200, SILENCE_SHORT_MS + 50)).toBe(true)
++  })
++  it('a natural mid-sentence pause (under 1 s) never ends the recording', () => {
++    for (const speech of [500, 1500, 2400, 3000, 8000]) expect(end(speech, 900)).toBe(false)
++  })
++  it('never ends before any speech was heard, nor on a click shorter than the minimum speech', () => {
++    expect(end(0, 5000, false)).toBe(false); expect(end(100, 5000)).toBe(false)
++  })
++  it('the long grace can never exceed the short one, even if misconfigured', () => { expect(silenceNeededMs(5000, 1000, 2000)).toBe(1000) })
++  it('the total waiting time saved is at most the difference between the two settings', () => { expect(SILENCE_SHORT_MS - SILENCE_LONG_MS).toBe(400) })
++})
+diff --git a/frontend/src/speech/vad.ts b/frontend/src/speech/vad.ts
+index d86e71b..bd3399f 100644
+--- a/frontend/src/speech/vad.ts
++++ b/frontend/src/speech/vad.ts
+@@ -4,3 +4,11 @@ export const MIN_THRESHOLD = 0.01
+ export const speechThreshold = (floor: number) => Math.max(MIN_THRESHOLD, floor * 2.5)
+ /** Median, not max: one loud click (or the farmer starting to speak at once) in the 400 ms calibration window must not become the "noise floor". */
+ export const median = (xs: number[]) => { if (!xs.length) return 0; const s = [...xs].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2 }
++
++// End-of-speech rule. A short utterance ("paddy leaves yellow") is often followed by a hesitation, so it keeps the original 1.5 s grace; once the farmer has
++// clearly been speaking for a while a shorter pause already means "finished". Both values can be tuned per deployment (VITE_VAD_SILENCE_SHORT_MS / VITE_VAD_SILENCE_LONG_MS).
++export const SILENCE_SHORT_MS = 1500, SILENCE_LONG_MS = 1100, LONG_SPEECH_MS = 2500
++export const silenceNeededMs = (speechMs: number, short = SILENCE_SHORT_MS, long = SILENCE_LONG_MS) => speechMs >= LONG_SPEECH_MS ? Math.min(long, short) : short
++/** True when the recording should end because the farmer stopped talking: speech was heard (at least minSpeechMs of it) and the quiet since the last voiced frame is long enough. */
++export const endedBySilence = (o: { spoke: boolean; speechMs: number; sinceVoiceMs: number; minSpeechMs: number; short?: number; long?: number }) =>
++  o.spoke && o.speechMs >= o.minSpeechMs && o.sinceVoiceMs > silenceNeededMs(o.speechMs, o.short, o.long)
+diff --git a/scripts/voice_probe.py b/scripts/voice_probe.py
+new file mode 100644
+index 0000000..0e08c26
+--- /dev/null
++++ b/scripts/voice_probe.py
+@@ -0,0 +1,68 @@
++"""MEASURE the voice pipeline stage by stage on YOUR recordings, against the running stack. Standard library only. No model settings are changed.
++
++    python scripts/voice_probe.py --base http://localhost:8080 --repeat 3
++
++Needs real recordings: audio_samples/<lang>/<name>.<wav|webm|m4a|mp3|ogg> (see audio_samples/README.txt). For every clip it calls, in the same order as the browser:
++  1. POST /api/transcribe   (language forced to the folder name, exactly like the app)   -> wall ms, plus the server's own model/decode/whisper split and number of passes
++  2. POST /api/chat         (only if a transcript came back)                              -> wall ms, plus understand / retrieval / llm split from the server
++Run once with --repeat 3 so the first (possibly cold) call is reported separately from the warm ones.
++Not measured here: the browser's silence wait (SILENCE_MS in useVoice.ts, logged by the browser as vad_silence_ms) and TTS. Transcript text is printed only with --show-text.
++Output: a table on screen and voice_probe_report.json (numbers only)."""
++import argparse, glob, json, mimetypes, os, statistics, sys, time, urllib.error, urllib.request, uuid
++
++ap = argparse.ArgumentParser()
++ap.add_argument("--base", default="http://localhost:8080"); ap.add_argument("--repeat", type=int, default=3); ap.add_argument("--langs", default="en,hi,te,ta,kn,ml")
++ap.add_argument("--show-text", action="store_true"); ap.add_argument("--no-chat", action="store_true")
++A = ap.parse_args(); BASE = A.base.rstrip("/")
++ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
++
++def post(path, data, ctype, headers=None, timeout=180):
++    r = urllib.request.Request(BASE + path, data=data, headers={"Content-Type": ctype, **(headers or {})}, method="POST"); t = time.perf_counter()
++    try:
++        with urllib.request.urlopen(r, timeout=timeout) as x: body = x.read(); code = x.status
++    except urllib.error.HTTPError as e: body, code = e.read(), e.code
++    except Exception as e: body, code = str(e).encode(), 0
++    ms = round((time.perf_counter() - t) * 1000)
++    try: return code, json.loads(body), ms
++    except ValueError: return code, {"detail": body[:120].decode("utf-8", "ignore")}, ms
++
++def multipart(fields, fname, fbytes):
++    b = uuid.uuid4().hex; out = b""
++    for k, v in fields.items(): out += f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
++    out += f'--{b}\r\nContent-Disposition: form-data; name="audio"; filename="{fname}"\r\nContent-Type: {mimetypes.guess_type(fname)[0] or "application/octet-stream"}\r\n\r\n'.encode() + fbytes + f"\r\n--{b}--\r\n".encode()
++    return out, f"multipart/form-data; boundary={b}"
++
++def med(xs): xs = [x for x in xs if isinstance(x, (int, float))]; return round(statistics.median(xs)) if xs else None
++
++rows = []
++for lang in A.langs.split(","):
++    for f in sorted(glob.glob(os.path.join(ROOT, "audio_samples", lang, "*"))):
++        if f.endswith((".txt", ".gitkeep")): continue
++        data = open(f, "rb").read(); cid = "probe" + uuid.uuid4().hex[:10]; conv = None
++        for i in range(A.repeat):
++            body, ct = multipart({"language": lang}, os.path.basename(f), data)
++            code, j, wall = post("/api/transcribe", body, ct); tm = j.get("timings") or {}
++            row = {"lang": lang, "clip": os.path.basename(f), "run": i + 1, "stt_http": code, "stt_wall_ms": wall, "audio_s": (j.get("diagnostics") or {}).get("audio_seconds"),
++                   "model_ms": tm.get("model_ms"), "decode_ms": tm.get("decode_ms"), "whisper_ms": tm.get("whisper_ms"), "passes": tm.get("passes"), "server_stt_ms": tm.get("total_ms"),
++                   "uncertain": j.get("uncertain"), "uncertain_reasons": j.get("uncertain_reasons"), "reason": j.get("reason"), "chars": len(j.get("text") or "")}
++            row["upload_and_overhead_ms"] = None if tm.get("total_ms") is None else wall - tm["total_ms"]
++            if A.show_text: row["text"] = j.get("text")
++            if j.get("text") and not A.no_chat:
++                code, c, cw = post("/api/chat", json.dumps({"text": j["text"], "conversation_id": conv, "language": lang, "detected_language": j.get("detected_language")}).encode(), "application/json", {"X-Client-Id": cid})
++                conv = c.get("conversation_id") or conv; ct_ = c.get("timings") or {}
++                row.update(chat_http=code, chat_wall_ms=cw, understand_ms=ct_.get("understand_ms"), retrieval_ms=ct_.get("retrieval_ms"), llm_ms=ct_.get("llm_ms"), chat_mode=c.get("mode"), llm_error=c.get("llm_error"))
++            rows.append(row)
++if not rows: sys.exit("No recordings found in audio_samples/<lang>/ . Record some first (scripts/sample_recorder.html).")
++json.dump(rows, open(os.path.join(ROOT, "voice_probe_report.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
++
++cols = ("stt_wall_ms", "whisper_ms", "decode_ms", "upload_and_overhead_ms", "chat_wall_ms", "understand_ms", "llm_ms")
++print(f"{'lang':<5}{'runs':>5}{'first':>8}{'warm med':>10}" + "".join(f"{c.replace('_ms',''):>14}" for c in cols[1:]) + f"{'passes>1':>10}{'uncertain':>10}")
++for lang in A.langs.split(","):
++    rs = [r for r in rows if r["lang"] == lang]
++    if not rs: continue
++    firsts = [r["stt_wall_ms"] for r in rs if r["run"] == 1]; warm = [r for r in rs if r["run"] > 1] or rs
++    print(f"{lang:<5}{len(rs):>5}{med(firsts):>8}{med([r['stt_wall_ms'] for r in warm]):>10}" + "".join(f"{str(med([r.get(c) for r in warm])):>14}" for c in cols[1:])
++          + f"{sum((r['passes'] or 1) > 1 for r in rs):>7}/{len(rs):<2}{sum(bool(r['uncertain']) for r in rs):>7}/{len(rs):<2}")
++print("\nstt_wall = what the browser waits for /api/transcribe; whisper/decode = server compute; upload_and_overhead = stt_wall - server total (network, upload, queueing).")
++print("chat_wall = /api/chat; understand + llm = the two serial LLM calls inside it. 'uncertain' = clips that would stop at the review screen instead of answering.")
++print("Report (numbers only): voice_probe_report.json")
