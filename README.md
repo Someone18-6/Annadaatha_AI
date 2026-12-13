@@ -50,12 +50,10 @@ Farmer Voice / Text / Tap Chips (7 Languages: en, hi, te, ta, kn, ml, pa)
 
 | Failure Scenario | Automatic System Fallback |
 | :--- | :--- |
-| **Cloud LLM unreachable or rate-limited** | Drops cleanly into the deterministic offline rule, plot-plan, and knowledge-base guide (`engine.py` + `kb.py` + `cropkb.py`) in the farmer's selected language. |
-| **Cloud Speech-to-Text unavailable** | Falls back to local on-container **Faster-Whisper** (`speech.py`), plus full text input and localized follow-up chips. |
-| **Cloud TTS latency or network drop** | Uses cached disk WAVs (`tts_cache`), pre-generated static clips, or the device's native Web Speech API while keeping full text and visuals on screen. |
-| **Unsafe chemical dose or script leak** | Deterministic safety validator (`safety.py`) rejects the output, forces a constrained rewrite, and strips leaked foreign subword tokens (`_clean_reply`). |
-
----
+| Cloud LLM unreachable or rate-limited | Drops cleanly into the deterministic offline rule, plot-plan, and knowledge-base guide (`engine.py` + `kb.py` + `cropkb.py`) in the farmer's selected language. |
+| Cloud Speech-to-Text unavailable | Falls back to local on-container Faster-Whisper (`speech.py`), plus full text input and localized follow-up chips. |
+| Cloud TTS latency or network drop | Uses cached disk WAVs (`tts_cache`), pre-generated static clips, or the device's native Web Speech API while keeping full text and visuals on screen. |
+| Unsafe chemical dose or script leak | Deterministic safety validator (`safety.py`) rejects the output, forces a constrained rewrite, and strips leaked foreign subword tokens (`_clean_reply`). |
 
 ## 7-Language Neural Voice Coverage
 
@@ -68,8 +66,6 @@ Farmer Voice / Text / Tap Chips (7 Languages: en, hi, te, ta, kn, ml, pa)
 | `kn` | Kannada (ಕನ್ನಡ) | Microsoft Edge Neural | Verified |
 | `ml` | Malayalam (മലയാളം) | Microsoft Edge Neural | Verified |
 | `pa` | Punjabi (ਪੰਜਾਬੀ) | Sarvam AI Neural | Verified |
-
----
 
 ## Key Features
 
