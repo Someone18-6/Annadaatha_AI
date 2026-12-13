@@ -46,7 +46,7 @@ Farmer Voice / Text / Tap Chips (7 Languages: en, hi, te, ta, kn, ml, pa)
    ├── Splits at native Indic punctuation (`।`, `॥`, `.`) with disk WAV caching
    └── 60fps Canvas Video Player (with `.webm` export) & N-Crop Plot Blueprint (with botanical SVGs)
 
-   ## Multi-Tier Resilience & Fallback Design
+## Multi-Tier Resilience & Fallback Design
 
 | Failure Scenario | Automatic System Fallback |
 | :--- | :--- |
