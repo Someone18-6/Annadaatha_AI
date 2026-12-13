@@ -9,26 +9,30 @@ Deterministic on purpose (no LLM call): it must work offline, cost no latency, a
 Word lists are AI-written and NOT reviewed by native speakers: extend them from real conversations."""
 import os, re
 
-SIGNATURE = {"en": "Annadaatha Sukheebhava 🙏", "hi": "अन्नदाता सुखीभव 🙏", "te": "అన్నదాత సుఖీభవ 🙏", "ta": "அன்னதாதா சுகீபவ 🙏", "kn": "ಅನ್ನದಾತ ಸುಖೀಭವ 🙏", "ml": "അന്നദാതാ സുഖീഭവ 🙏"}
+SIGNATURE = {"en": "Annadaatha Sukheebhava 🙏", "hi": "अन्नदाता सुखीभव 🙏", "te": "అన్నదాత సుఖీభవ 🙏", "ta": "அன்னதாதா சுகீபவ 🙏", "kn": "ಅನ್ನದಾತ ಸುಖೀಭವ 🙏", "ml": "അന്നദാതാ സുഖീഭവ 🙏", "pa": "ਅੰਨਦਾਤਾ ਸੁਖੀਭਵ 🙏"}
 ASK = {"en": "Did I answer your question?", "hi": "क्या आपके सवाल का जवाब मिल गया?", "te": "మీ ప్రశ్నకు సమాధానం దొరికిందా?",
-       "ta": "உங்கள் கேள்விக்கு பதில் கிடைத்ததா?", "kn": "ನಿಮ್ಮ ಪ್ರಶ್ನೆಗೆ ಉತ್ತರ ಸಿಕ್ಕಿತೇ?", "ml": "നിങ്ങളുടെ ചോദ്യത്തിന് ഉത്തരം കിട്ടിയോ?"}
+       "ta": "உங்கள் கேள்விக்கு பதில் கிடைத்ததா?", "kn": "ನಿಮ್ಮ ಪ್ರಶ್ನೆಗೆ ಉತ್ತರ ಸಿಕ್ಕಿತೇ?", "ml": "നിങ്ങളുടെ ചോദ്യത്തിന് ഉത്തരം കിട്ടിയോ?",
+       "pa": "ਕੀ ਤੁਹਾਡੇ ਸਵਾਲ ਦਾ ਜਵਾਬ ਮਿਲ ਗਿਆ?"}
 CONFIRM = {"en": "I am glad I could help.", "hi": "मुझे खुशी है कि मैं आपकी मदद कर सका।", "te": "మీకు సహాయం చేయగలిగినందుకు సంతోషంగా ఉంది.",
-           "ta": "உங்களுக்கு உதவ முடிந்ததில் மகிழ்ச்சி.", "kn": "ನಿಮಗೆ ಸಹಾಯ ಮಾಡಲು ಸಾಧ್ಯವಾಗಿದ್ದಕ್ಕೆ ಸಂತೋಷ.", "ml": "നിങ്ങളെ സഹായിക്കാൻ കഴിഞ്ഞതിൽ സന്തോഷം."}
+           "ta": "உங்களுக்கு உதவ முடிந்ததில் மகிழ்ச்சி.", "kn": "ನಿಮಗೆ ಸಹಾಯ ಮಾಡಲು ಸಾಧ್ಯವಾಗಿದ್ದಕ್ಕೆ ಸಂತೋಷ.", "ml": "നിങ്ങളെ സഹായിക്കാൻ കഴിഞ്ഞതിൽ സന്തോഷം.",
+           "pa": "ਮੈਨੂੰ ਖੁਸ਼ੀ ਹੈ ਕਿ ਮੈਂ ਤੁਹਾਡੀ ਮਦਦ ਕਰ ਸਕਿਆ।"}
 CONTINUE = {"en": "All right, let us continue. Which part is still not clear? Tell me and I will explain it again simply.",
             "hi": "ठीक है, आगे बात करते हैं। कौन सी बात अभी साफ़ नहीं है? बताइए, मैं फिर से आसान शब्दों में समझाऊँगा।",
             "te": "సరే, కొనసాగిద్దాం. ఏ విషయం ఇంకా స్పష్టంగా లేదు? చెప్పండి, మళ్లీ సులభంగా వివరిస్తాను.",
             "ta": "சரி, தொடரலாம். எந்தப் பகுதி இன்னும் தெளிவாக இல்லை? சொல்லுங்கள், மீண்டும் எளிமையாக விளக்குகிறேன்.",
             "kn": "ಸರಿ, ಮುಂದುವರಿಸೋಣ. ಯಾವ ವಿಷಯ ಇನ್ನೂ ಸ್ಪಷ್ಟವಾಗಿಲ್ಲ? ಹೇಳಿ, ಮತ್ತೆ ಸರಳವಾಗಿ ವಿವರಿಸುತ್ತೇನೆ.",
-            "ml": "ശരി, തുടരാം. ഏത് കാര്യമാണ് ഇനിയും വ്യക്തമല്ലാത്തത്? പറയൂ, വീണ്ടും ലളിതമായി വിശദീകരിക്കാം."}
+            "ml": "ശരി, തുടരാം. ഏത് കാര്യമാണ് ഇനിയും വ്യക്തമല്ലാത്തത്? പറയൂ, വീണ്ടും ലളിതമായി വിശദീകരിക്കാം.",
+            "pa": "ਠੀਕ ਹੈ, ਅੱਗੇ ਗੱਲ ਕਰਦੇ ਹਾਂ। ਕਿਹੜੀ ਗੱਲ ਅਜੇ ਸਾਫ਼ ਨਹੀਂ ਹੈ? ਦੱਸੋ, ਮੈਂ ਫਿਰ ਤੋਂ ਸੌਖੇ ਸ਼ਬਦਾਂ ਵਿੱਚ ਸਮਝਾਵਾਂਗਾ।"}
 CLARIFY = {"en": "I want to be sure. Please say yes if your question was answered, or no if you still need help.",
            "hi": "मैं पक्का करना चाहता हूँ। अगर जवाब मिल गया तो हाँ कहिए, और मदद चाहिए तो नहीं कहिए।",
            "te": "నేను నిర్ధారించుకోవాలనుకుంటున్నాను. సమాధానం దొరికితే అవును అనండి, ఇంకా సహాయం కావాలంటే కాదు అనండి.",
            "ta": "உறுதி செய்ய விரும்புகிறேன். பதில் கிடைத்திருந்தால் ஆம் என்றும், இன்னும் உதவி வேண்டுமானால் இல்லை என்றும் சொல்லுங்கள்.",
            "kn": "ನಾನು ಖಚಿತಪಡಿಸಿಕೊಳ್ಳಬೇಕು. ಉತ್ತರ ಸಿಕ್ಕಿದ್ದರೆ ಹೌದು ಎನ್ನಿ, ಇನ್ನೂ ಸಹಾಯ ಬೇಕಿದ್ದರೆ ಇಲ್ಲ ಎನ್ನಿ.",
-           "ml": "ഉറപ്പാക്കാൻ ആഗ്രഹിക്കുന്നു. ഉത്തരം കിട്ടിയെങ്കിൽ അതെ എന്നും, ഇനിയും സഹായം വേണമെങ്കിൽ ഇല്ല എന്നും പറയൂ."}
+           "ml": "ഉറപ്പാക്കാൻ ആഗ്രഹിക്കുന്നു. ഉത്തരം കിട്ടിയെങ്കിൽ അതെ എന്നും, ഇനിയും സഹായം വേണമെങ്കിൽ ഇല്ല എന്നും പറയൂ.",
+           "pa": "ਮੈਂ ਪੱਕਾ ਕਰਨਾ ਚਾਹੁੰਦਾ ਹਾਂ। ਜੇ ਜਵਾਬ ਮਿਲ ਗਿਆ ਤਾਂ ਹਾਂ ਕਹੋ, ਅਤੇ ਜੇ ਹੋਰ ਮਦਦ ਚਾਹੀਦੀ ਹੈ ਤਾਂ ਨਹੀਂ ਕਹੋ।"}
 # What the Yes / No buttons send (so a tap and a spoken answer take the same path).
-YES_WORD = {"en": "Yes", "hi": "हाँ", "te": "అవును", "ta": "ஆம்", "kn": "ಹೌದು", "ml": "അതെ"}
-NO_WORD = {"en": "No", "hi": "नहीं", "te": "కాదు", "ta": "இல்லை", "kn": "ಇಲ್ಲ", "ml": "ഇല്ല"}
+YES_WORD = {"en": "Yes", "hi": "हाँ", "te": "అవును", "ta": "ஆம்", "kn": "ಹೌದು", "ml": "അതെ", "pa": "ਹਾਂ"}
+NO_WORD = {"en": "No", "hi": "नहीं", "te": "కాదు", "ta": "இல்லை", "kn": "ಇಲ್ಲ", "ml": "ഇല്ല", "pa": "ਨਹੀਂ"}
 
 # A leading '~' = may be glued to another word (negative verb endings: కాలేదు, புரியவில்லை, ಗೊತ್ತಾಗಲಿಲ್ಲ). Otherwise the token must stand alone.
 _DONE = ["nothing else", "no more question", "no other question", "no further question", "no problem", "no doubt", "that's all", "that is all", "thats all",
@@ -36,13 +40,15 @@ _DONE = ["nothing else", "no more question", "no other question", "no further qu
          "ఇంకేమీ లేదు", "వేరే ఏమీ లేదు", "ఇంకేం లేదు", "ఏమీ లేదు", "ఏం లేదు", "ఇంకేమీ వద్దు",
          "வேறு எதுவும் இல்லை", "வேறு ஒன்றும் இல்லை", "வேறொന്നുമில்லை",
          "ಬೇರೆ ಏನೂ ಇಲ್ಲ", "ಇನ್ನೇನೂ ಇಲ್ಲ", "വേറെ ഒന്നുമില്ല", "വേറൊന്നുമില്ല",
-         "aur kuch nahi", "inkem ledu", "emi ledu", "em ledu", "vere edhuvum illai", "bere enu illa"]
+         "ਹੋਰ ਕੁਝ ਨਹੀਂ", "ਕੋਈ ਸਵਾਲ ਨਹੀਂ", "ਬਸ ਇੰਨਾ ਹੀ",
+         "aur kuch nahi", "inkem ledu", "emi ledu", "em ledu", "vere edhuvum illai", "bere enu illa", "hor kujh nahi", "bas inna hi"]
 _YES = ["yes", "yeah", "yep", "yup", "ok", "okay", "sure", "got it", "understood", "clear", "it did", "answered", "correct", "right", "fine", "done",
         "हाँ", "हां", "जी", "ठीक है", "ठीक", "समझ गया", "समझ गई", "समझ आ गया", "मिल गया", "हो गया", "haan", "han", "ha", "ji", "theek hai", "thik hai", "samajh gaya", "mil gaya",
         "అవును", "సరే", "అర్థమైంది", "అర్థం అయింది", "దొరికింది", "అయింది", "avunu", "sare", "ardhamaindi", "arthamaindi", "dorikindi",
         "ஆம்", "ஆமாம்", "ஆமா", "சரி", "புரிந்தது", "கிடைத்தது", "aam", "aama", "aamam", "amam", "sari", "purinjathu", "purinjidhu", "kidaithathu",
         "ಹೌದು", "ಸರಿ", "ಅರ್ಥವಾಯಿತು", "ಅರ್ಥ ಆಯ್ತು", "ಆಯ್ತು", "ಗೊತ್ತಾಯಿತು", "ಸಿಕ್ಕಿತು", "houdu", "haudu", "aaytu", "gottaytu",
         "അതെ", "ഉവ്വ്", "ശരി", "മനസ്സിലായി", "കിട്ടി", "athe", "sheri", "shari", "manassilayi", "kitti",
+        "ਹਾਂ", "ਹਾਂਜੀ", "ਹਾਂ ਜੀ", "ਜੀ", "ਠੀਕ ਹੈ", "ਠੀਕ", "ਸਮਝ ਗਿਆ", "ਸਮਝ ਗਈ", "ਮਿਲ ਗਿਆ", "ਹੋ ਗਿਆ", "hanji", "haan ji",
         # spoken variants a speech recogniser commonly writes
         "yea", "yes please", "हाँ जी", "जी हाँ", "हा", "बिल्कुल", "ఔను", "అవునండి", "అవునండీ", "అవునూ", "ஆமாங்க", "ஆமாம்ங்க", "ಹೌದ್ರಿ", "ಹೂಂ", "ಹೌದು ಸರ್", "അതേ", "ഉവ്വ", "ഉണ്ട്"]
 _NO = ["no", "nope", "not", "didn't", "didnt", "don't", "dont", "still", "confused", "unclear",
@@ -50,15 +56,17 @@ _NO = ["no", "nope", "not", "didn't", "didnt", "don't", "dont", "still", "confus
        "~లేదు", "కాదు", "ఇంకా", "ledu", "kaadu", "kadu",
        "~இல்லை", "~வில்லை", "இன்னும்", "~புரியல", "illai", "illa", "puriyala", "puriyavillai",
        "~ಇಲ್ಲ", "~ಲಿಲ್ಲ", "ಇನ್ನೂ", "alla",
-       "~ഇല്ല", "~യില്ല", "അല്ല", "ഇനിയും", "లేదండి", "కాదండి", "இல்லங்க", "இல்லைங்க", "ಇಲ್ರಿ", "ಇಲ್ಲಾ", "नहीं जी"]
+       "~ഇല്ല", "~യില്ല", "അല്ല", "ഇനിയും", "లేదండి", "కాదండి", "இல்லங்க", "இல்லைங்க", "ಇಲ್ರಿ", "ಇಲ್ಲಾ", "नहीं जी",
+       "ਨਹੀਂ", "ਨਹੀਂ ਜੀ", "ਅਜੇ ਵੀ", "ਸਮਝ ਨਹੀਂ ਆਇਆ", "nahi ji"]
 _WRAP = ["thank", "thanks", "thank you", "thankyou", "bye", "goodbye", "see you", "that's all", "that is all", "thats all", "nothing else", "i am done", "i'm done",
          "धन्यवाद", "शुक्रिया", "बस इतना", "अलविदा", "dhanyavad", "dhanyawad", "dhanyavaad", "shukriya",
          "ధన్యవాదాలు", "ధన్యవాదములు", "థాంక్స్", "కృతజ్ఞతలు", "అంతే", "ఇక చాలు", "ఏమీ లేదు", "ఏం లేదు", "ఇంకేమీ లేదు", "ఇంకేమీ వద్దు", "dhanyavadalu", "thanks andi", "emi ledu", "em ledu",
          "நன்றி", "அவ்வளவுதான்", "போதும்", "வேறொന്നുമில்லை", "nandri", "avvalavuthan", "podhum",
          "ಧನ್ಯವಾದ", "ಧನ್ಯವಾದಗಳು", "ಅಷ್ಟೇ", "ಸಾಕು", "ಇನ್ನೇನೂ ಇಲ್ಲ", "dhanyavada", "dhanyavadagalu", "ashte", "saaku",
-         "നന്ദി", "അത്രയേ ഉള്ളൂ", "അത്ര മതി", "മതി", "വേറൊന്നുമില്ല", "nanni", "mathi"]
+         "നന്ദി", "അത്രയേ ഉള്ളൂ", "അത്ര മതി", "മതി", "വേറൊന്നുമില്ല", "nanni", "mathi",
+         "ਧੰਨਵਾਦ", "ਸ਼ੁਕਰੀਆ", "ਬਸ ਇੰਨਾ ਹੀ", "ਅਲਵਿਦਾ", "dhanwad", "dhannwad"]
 _GREET = ["hello", "hi", "hey", "namaste", "namaskar", "namaskaram", "vanakkam", "good morning", "good evening",
-          "नमस्ते", "नमस्कार", "నమస్తే", "నమస్కారం", "வணக்கம்", "ನಮಸ್ಕಾರ", "നമസ്കാരം", "നമസ്തേ"]
+          "नमस्ते", "नमस्कार", "నమస్తే", "నమస్కారం", "வணக்கம்", "ನಮಸ್ಕಾರ", "നമസ്കാരം", "നമസ്തേ", "ਸਤ ਸ੍ਰੀ ਅਕਾਲ", "ਸਤਿ ਸ੍ਰੀ ਅਕਾਲ", "sat sri akal"]
 _IND = "ऀ-ൿ"
 
 def _norm(t: str) -> str:
@@ -102,12 +110,8 @@ def is_wrapup(text: str) -> bool:
     return bool(_RX["wrap"].search(t)) and "?" not in t and len(t.split()) <= 8 and not _farming(t)
 
 # ---- spoken answers ------------------------------------------------------------------------------------------------------------------------------------
-# After "did I answer your question?" the farmer usually just SAYS yes or no. A one-word clip gets a low self-confidence from Whisper and would normally be sent to
-# the review box. For this one closed question a clear yes / no transcript is accepted directly. The two answers are NOT treated alike:
-#   NO  -> always accepted (it only means "keep helping").
-#   YES -> accepted unless Whisper's own confidence is below CLOSING_YES_MIN_CONF; then the normal review box is shown, so a mumble is never turned into "yes".
 YES_MIN_CONF = float(os.getenv("CLOSING_YES_MIN_CONF", "0.25"))
-USE_HINT = os.getenv("CLOSING_STT_HINT", "false").lower() == "true"     # bias Whisper with the yes/no words. OFF: a prompt can make a recogniser 'hear' its prompt in noise; measure first.
+USE_HINT = os.getenv("CLOSING_STT_HINT", "false").lower() == "true"
 HINT = {l: f"{YES_WORD[l]}. {NO_WORD[l]}." for l in SIGNATURE}
 
 def spoken_answer(text: str) -> str | None:
@@ -129,8 +133,7 @@ def _out(reply: str, state: str, lang: str, chunks=None) -> dict:
     return {"reply": reply, "state": state, "speech_chunks": chunks or [reply], "signature": SIGNATURE[lang] if state == "closed" else None}
 
 def step(ctx: dict, text: str, lang: str, answered: bool) -> dict | None:
-    """Run BEFORE the answer pipeline. Returns the closing turn {reply, state, speech_chunks, signature}, or None when the message should be answered normally.
-    `answered`: Annadaatha has already given at least one answer in this conversation. `ctx` (the stored conversation context) is updated in place."""
+    """Run BEFORE the answer pipeline. Returns the closing turn {reply, state, speech_chunks, signature}, or None when the message should be answered normally."""
     st = ctx.get("closing")
     if st in ("ask", "clarify"):
         v = classify(text)
@@ -141,8 +144,8 @@ def step(ctx: dict, text: str, lang: str, answered: bool) -> dict | None:
             ctx.pop("closing", None); return _out(CONTINUE[lang], "continue", lang)
         if v == "unclear" and st == "ask":
             ctx["closing"] = "clarify"; return _out(CLARIFY[lang], "clarify", lang)
-        ctx.pop("closing", None); return None                              # a real question (or still unclear): never assume satisfaction, just keep helping
-    if st == "closed": ctx.pop("closing", None)                            # the farmer came back after the closing: a normal new turn
+        ctx.pop("closing", None); return None
+    if st == "closed": ctx.pop("closing", None)
     if answered and is_wrapup(text):
         ctx["closing"] = "ask"; return _out(ASK[lang], "ask", lang)
     return None

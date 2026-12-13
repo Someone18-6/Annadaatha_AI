@@ -14,6 +14,7 @@ import type { Review } from '../types'
 
 interface Props {
   language: LanguageCode
+  onLanguageChange?: (lang: LanguageCode) => void
   chat: ReturnType<typeof useChat>
   speaker: ReturnType<typeof useSpeaker>
   autoSpeak: boolean
@@ -22,6 +23,7 @@ interface Props {
 
 export default function Home({
   language,
+  onLanguageChange,
   chat,
   speaker,
   autoSpeak,
@@ -35,42 +37,39 @@ export default function Home({
   const examples = examplesFor(language)
   const started = chat.messages.length > 0
 
-  // The language the farmer had selected WHEN THEY STARTED RECORDING. Used for transcription, review, chat and speech of that turn, so a later change of the dropdown cannot alter it.
   const recLang = useRef<LanguageCode>(language)
   const askSeq = useRef(0)
   const autoSpeakRef = useRef(autoSpeak)
   autoSpeakRef.current = autoSpeak
-  const [voiceInfo, setVoiceInfo] = useState<VoiceEngineInfo | null>(voiceEngine.get())      // which engine really made the audio being heard
+  const [voiceInfo, setVoiceInfo] = useState<VoiceEngineInfo | null>(voiceEngine.get())
   useEffect(() => voiceEngine.subscribe(setVoiceInfo), [])
-  const closingOpen = useRef(false)                    // "did I answer your question?" is waiting for an answer: the next recording may be a spoken yes / no
+  const closingOpen = useRef(false)
 
   const ask = async (t: string, viaVoice = false, opts?: { language?: LanguageCode; detectedLanguage?: string | null }) => {
-    if (chat.loading) return                           // one question at a time: no duplicate submissions
-    const lang = opts?.language ?? language           // the SELECTED language always drives the request; detection is diagnostic only
+    if (chat.loading) return
+    const lang = opts?.language ?? language
     const seq = ++askSeq.current
-    speaker.stop()                                     // an earlier answer must not keep talking over a new question
+    speaker.stop()
     const m = await chat.send(t, lang, viaVoice, opts?.detectedLanguage ?? undefined)
-    if (!m || seq !== askSeq.current) return           // failed, or a newer question already replaced this answer: never speak an obsolete one
-    // The text is already on screen here. Speech is started without awaiting, so it can never delay or block the conversation.
+    if (!m || seq !== askSeq.current) return
     if (autoSpeakRef.current) void speaker.speak(m.id, m.text, m.responseLanguage ?? m.language ?? lang, m.speechChunks)
   }
 
   const voice = useVoice(async blob => {
     const spoken = recLang.current
-    const r = closingOpen.current ? await api.transcribe(blob, spoken, 'yes_no') : await api.transcribe(blob, spoken)       // forced into Whisper: the selected language, never 'auto'
-    if (!r.text) throw new CodedError(REASON_KEY[r.reason ?? ''] ?? 'notHeard')       // shown in the farmer's language, chosen by the server's reason code
-    if (r.uncertain || r.languageMismatch) {           // server verdict from real Whisper signals; keep the metadata for the review step
+    const r = closingOpen.current ? await api.transcribe(blob, spoken, 'yes_no') : await api.transcribe(blob, spoken)
+    if (!r.text) throw new CodedError(REASON_KEY[r.reason ?? ''] ?? 'notHeard')
+    if (r.uncertain || r.languageMismatch) {
       setReview({ text: r.text, selectedLanguage: spoken, detectedLanguage: r.detectedLanguage, transcriptConfidence: r.transcriptConfidence, languageMismatch: r.languageMismatch })
       return
     }
     await ask(r.text, true, { language: spoken, detectedLanguage: r.detectedLanguage })
   })
 
-  // Welcome greeting: static text (no LLM call), spoken automatically when AI speaking is ON. Autoplay may be refused by the browser: the Listen button then does it.
   const welcomeId = `welcome:${language}`
   useEffect(() => {
     if (started || !autoSpeakRef.current) return
-    void speaker.speak(welcomeId, speakable(WELCOME[language]), language, undefined, staticClip('welcome', language))      // pre-generated clip first: no LLM, no TTS status call
+    void speaker.speak(welcomeId, speakable(WELCOME[language]), language, undefined, staticClip('welcome', language))
     return () => speaker.stop()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [language, started])
@@ -95,7 +94,6 @@ export default function Home({
 
   const busy = chat.loading || voice.state === 'processing'
 
-  // Conversation closing: the server asks "did I answer your question?" (closing = ask/clarify) and, only after a clear yes, sends the signature closing (closing = closed).
   const last = chat.messages[chat.messages.length - 1]
   const closing = last?.role === 'assistant' ? last.closing : undefined
   const closingLang = (last?.responseLanguage ?? last?.language ?? language) as LanguageCode
@@ -109,27 +107,27 @@ export default function Home({
     </label>
   )
 
-const status = (
-  <VoiceStatus
-    language={language}
-    state={voice.state}
-    seconds={voice.seconds}
-    error={voice.error}
-    review={review}
-    onCancel={voice.cancel}
-    onRetry={startVoice}
-    onReviewChange={t => setReview(r => (r ? { ...r, text: t } : r))}   // editing the text keeps every other field, including the selected language
-    onConfirm={() => {
-      const r = review
-      setReview(null)
-      if (r) ask(r.text, true, { language: r.selectedLanguage as LanguageCode, detectedLanguage: r.detectedLanguage })
-    }}
-    onDiscard={() => {
-      setReview(null)
-      startVoice()
-    }}
-  />
-)
+  const status = (
+    <VoiceStatus
+      language={language}
+      state={voice.state}
+      seconds={voice.seconds}
+      error={voice.error}
+      review={review}
+      onCancel={voice.cancel}
+      onRetry={startVoice}
+      onReviewChange={t => setReview(r => (r ? { ...r, text: t } : r))}
+      onConfirm={() => {
+        const r = review
+        setReview(null)
+        if (r) ask(r.text, true, { language: r.selectedLanguage as LanguageCode, detectedLanguage: r.detectedLanguage })
+      }}
+      onDiscard={() => {
+        setReview(null)
+        startVoice()
+      }}
+    />
+  )
 
   const typed = (
     <form
@@ -217,20 +215,34 @@ const status = (
 
         <div className="mb-4">{status}</div>
 
-        <ul
+        <div
           className="flex flex-wrap justify-center gap-2 my-5"
           aria-label="Supported languages"
         >
-          {LANGUAGES.map(l => (
-            <li
-              key={l.code}
-              className="rounded-full bg-white border border-leaf-100 px-4 py-1.5 font-medium shadow-sm"
-              title={l.name}
-            >
-              {l.native}
-            </li>
-          ))}
-        </ul>
+          {LANGUAGES.map(l => {
+            const active = l.code === language
+            return (
+              <button
+                key={l.code}
+                type="button"
+                onClick={() => {
+                  speaker.stop()
+                  setReview(null)
+                  onLanguageChange?.(l.code)
+                }}
+                aria-pressed={active}
+                title={l.name}
+                className={`min-h-11 rounded-full px-4 py-1.5 font-semibold border shadow-sm cursor-pointer ${
+                  active
+                    ? 'bg-leaf-600 text-white border-leaf-600'
+                    : 'bg-white text-ink border-leaf-100 hover:border-leaf-500'
+                }`}
+              >
+                {l.native}
+              </button>
+            )
+          })}
+        </div>
 
         <div className="mb-6">{typed}</div>
 
@@ -276,18 +288,21 @@ const status = (
         aria-live="polite"
       >
         {chat.messages.map(m => (
-  <MessageBubble
-    key={m.id}
-    m={m}
-    ui={language}
-    ttsOk
-    speaking={speaker.playingId === m.id}
-    busy={speaker.busyId === m.id}
-    onSpeak={() => speaker.speak(m.id, m.text, m.responseLanguage ?? m.language ?? language, m.speechChunks)}
-    onStop={speaker.stop}
-    onFollowUp={q => ask(q)}
-  />
-))}
+          <MessageBubble
+            key={m.id}
+            m={m}
+            ui={language}
+            ttsOk
+            speaking={speaker.playingId === m.id}
+            busy={speaker.busyId === m.id}
+            onSpeak={() => speaker.speak(m.id, m.text, m.responseLanguage ?? m.language ?? language, m.speechChunks)}
+            onStop={speaker.stop}
+            onFollowUp={q => ask(q)}
+            visualSpeaking={speaker.playingId === `visual:${m.id}`}
+            visualBusy={speaker.busyId === `visual:${m.id}`}
+            onSpeakVisual={script => speaker.speak(`visual:${m.id}`, script, m.responseLanguage ?? m.language ?? language)}
+          />
+        ))}
 
         {(closing === 'ask' || closing === 'clarify') && !busy && (
           <div className="flex gap-3 ml-[3.25rem]" role="group" aria-label="Was your question answered?">

@@ -11,6 +11,7 @@ const LOCALES: Record<LanguageCode, string> = {
   ta: 'ta-IN',
   kn: 'kn-IN',
   ml: 'ml-IN',
+  pa: 'pa-IN',
 }
 
 const fmt = (when: string | undefined, language: LanguageCode) => {

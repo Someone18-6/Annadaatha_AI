@@ -1,5 +1,5 @@
 """STT wrapper: 3-tier fallback chain:
-1. Sarvam AI (STT_ENGINE=sarvam) — converts browser WebM to 16kHz WAV via PyAV for en/hi/te/ta/kn/ml
+1. Sarvam AI (STT_ENGINE=sarvam) — converts browser WebM to 16kHz WAV via PyAV for en/hi/te/ta/kn/ml/pa
 2. Groq Whisper (whisper-large-v3) — automatic cloud fallback
 3. Local faster-whisper — offline edge fallback
 Includes punctuation-only and syllable/stem-repetition hallucination guards."""
@@ -35,7 +35,7 @@ NORM_TARGET = float(os.getenv("AUDIO_NORMALIZE_PEAK", "0.7")); NORM_MAX_GAIN = f
 HOTWORDS = os.getenv("WHISPER_HOTWORDS", "false").lower() == "true"
 _slots = threading.BoundedSemaphore(MAX_CONCURRENT)
 
-_SARVAM_LANG = {"en": "en-IN", "hi": "hi-IN", "te": "te-IN", "ta": "ta-IN", "kn": "kn-IN", "ml": "ml-IN"}
+_SARVAM_LANG = {"en": "en-IN", "hi": "hi-IN", "te": "te-IN", "ta": "ta-IN", "kn": "kn-IN", "ml": "ml-IN", "pa": "pa-IN"}
 
 def _sarvam_key() -> str:
     return os.getenv("SARVAM_API_KEY", "").split("#")[0].strip().strip("\"'")
@@ -142,7 +142,8 @@ PROMPTS = {"en": "My paddy leaves are turning yellow. Cotton, wheat, pests, fert
            "te": "నా వరి ఆకులు పసుపు రంగులోకి మారుతున్నాయి. పత్తి, గోధుమ, పురుగులు, ఎరువు, నీటి పారుదల.",
            "ta": "என் நெல் இலைகள் மஞ்சளாகின்றன. பருத்தி, கோதுமை, பூச்சிகள், உரம், நீர்ப்பாசனம்.",
            "kn": "ನನ್ನ ಭತ್ತದ ಎಲೆಗಳು ಹಳದಿ ಆಗುತ್ತಿವೆ. ಹತ್ತಿ, ಗೋಧಿ, ಕೀಟ, ಗೊಬ್ಬರ, ನೀರಾವರಿ.",
-           "ml": "എന്റെ നെല്ലിന്റെ ഇലകൾ മഞ്ഞയാകുന്നു. പരുത്തി, ഗോതമ്പ്, കീടം, വളം, ജലസേചനം."}
+           "ml": "എന്റെ നെല്ലിന്റെ ഇലകൾ മഞ്ഞയാകുന്നു. പരുത്തി, ഗോതമ്പ്, കീടം, വളം, ജലസേചനം.",
+           "pa": "ਮੇਰੀ ਕਣਕ ਦੇ ਪੱਤੇ ਪੀਲੇ ਹੋ ਰਹੇ ਹਨ। ਕਪਾਹ, ਝੋਨਾ, ਕੀੜੇ, ਖਾਦ, ਸਿੰਚਾਈ।"}
 class Busy(Exception): """All speech-recognition slots are taken; the caller should retry shortly."""
 _model = None; _lock = threading.Lock(); _error = None; _load_ms = None; _tl = threading.local()
 
@@ -413,7 +414,7 @@ def _transcribe_groq(data: bytes, suffix: str = ".webm", language: str | None = 
         uncertain = (not text) or doubtful(stats) or retried
     else:
         raw_lang = (res.get("language") or "").lower()
-        name_map = {"english": "en", "hindi": "hi", "telugu": "te", "tamil": "ta", "kannada": "kn", "malayalam": "ml"}
+        name_map = {"english": "en", "hindi": "hi", "telugu": "te", "tamil": "ta", "kannada": "kn", "malayalam": "ml", "punjabi": "pa"}
         lang = name_map.get(raw_lang, raw_lang if raw_lang in SUPPORTED else None)
         forced = False
         if not lang:

@@ -1,6 +1,6 @@
-"""Pluggable server-side TTS. TTS_ENGINE=edge (fast 6-language neural Indian voices) | mithi | indicf5_local | indicf5.
+"""Pluggable server-side TTS. TTS_ENGINE=edge (6-language Edge neural Indian voices + Sarvam pa-IN) | mithi | indicf5_local | indicf5.
 Falls back cleanly to Mithi or device browser voice if offline."""
-import array, asyncio, hashlib, io, json, os, re, struct, subprocess, sys, tempfile, threading, time, wave, urllib.request, urllib.error
+import array, asyncio, base64, hashlib, io, json, os, re, struct, subprocess, sys, tempfile, threading, time, wave, urllib.request, urllib.error
 from collections import OrderedDict
 from importlib.util import find_spec
 from . import timing
@@ -20,13 +20,23 @@ EDGE_VOICES = {
     "ml": os.getenv("EDGE_VOICE_ML", "ml-IN-SobhanaNeural"),
 }
 EDGE_RATE = os.getenv("EDGE_TTS_RATE", "+0%").strip()
-SIX = ["en", "hi", "te", "ta", "kn", "ml"]; INDIC = ["hi", "te", "ta", "kn", "ml"]
+SARVAM_TTS_URL = os.getenv("SARVAM_TTS_URL", "https://api.sarvam.ai/text-to-speech").strip()
+SARVAM_TTS_MODEL = os.getenv("SARVAM_TTS_MODEL", "bulbul:v2").split("#")[0].strip()
+SARVAM_TTS_SPEAKER = os.getenv("SARVAM_TTS_SPEAKER", "anushka").split("#")[0].strip()
+SARVAM_TTS_LANG = {"en": "en-IN", "hi": "hi-IN", "te": "te-IN", "ta": "ta-IN", "kn": "kn-IN", "ml": "ml-IN", "pa": "pa-IN"}
+SIX = ["en", "hi", "te", "ta", "kn", "ml", "pa"]; INDIC = ["hi", "te", "ta", "kn", "ml", "pa"]
 MAX_CHARS = 1500
 _model = None; _lock = threading.Lock(); _err = None; _init_ms = None
 _gen_lock = threading.Lock(); _cache: OrderedDict = OrderedDict(); _CACHE_MAX = int(os.getenv("TTS_CACHE_MAX", "120"))
 MIN_PROBE_SECONDS = 0.15
 _cache_lock = threading.Lock(); _inflight: dict = {}; _waiting = 0; _cancelled: OrderedDict = OrderedDict(); _probe: dict = {}
 _samples: list = []
+
+def _sarvam_key() -> str:
+    return os.getenv("SARVAM_API_KEY", "").split("#")[0].strip().strip("\"'")
+
+def _use_sarvam_for(lang: str) -> bool:
+    return ENGINE in ("edge", "edge_tts") and lang not in EDGE_VOICES and lang in SARVAM_TTS_LANG and bool(_sarvam_key())
 
 def latency_model() -> dict | None:
     pts = list(_samples)[-30:]
@@ -88,7 +98,7 @@ def validate_wav(b: bytes, strict: bool = False) -> dict:
             if peak < 0.01: out.update(ok=False, error="audio is silent")
     return out
 
-WARMUP = {"en": "Hello.", "hi": "नमस्ते।", "te": "నమస్తే.", "ta": "வணக்கம்.", "kn": "ನಮಸ್ಕಾರ.", "ml": "നമസ്കാരം."}
+WARMUP = {"en": "Hello.", "hi": "नमस्ते।", "te": "నమస్తే.", "ta": "வணக்கம்.", "kn": "ನಮಸ್ಕಾರ.", "ml": "നമസ്കാരം.", "pa": "ਸਤ ਸ੍ਰੀ ਅਕਾਲ।"}
 
 def _has_module(n: str) -> bool:
     if n in sys.modules: return True
@@ -148,7 +158,12 @@ def availability() -> dict:
     if ENGINE in ("edge", "edge_tts"):
         ok = _has_module("edge_tts")
         for l in SIX:
-            langs[l] = {"available": ok, "engine": "edge" if ok else "device", "reason": "" if ok else "edge-tts package is not installed"}
+            if _use_sarvam_for(l):
+                langs[l] = {"available": True, "engine": "sarvam", "reason": ""}
+            elif l in EDGE_VOICES:
+                langs[l] = {"available": ok, "engine": "edge" if ok else "device", "reason": "" if ok else "edge-tts package is not installed"}
+            else:
+                langs[l] = {"available": False, "engine": "device", "reason": "No Edge voice for this language and SARVAM_API_KEY is not set"}
         return langs
     mithi_why = _mithi_problem() if ENGINE in ("mithi", "indicf5_local") else ""
     if ENGINE == "mithi":
@@ -300,6 +315,45 @@ def _edge(text: str, lang: str, session=None) -> bytes:
     _stage.v = {"init_ms": 0, "queue_ms": 0, "model_ms": round((time.perf_counter() - t) * 1000), "save_ms": 0}
     return wav
 
+def _sarvam_tts_chunk(chunk: str, target_lang: str) -> bytes:
+    key = _sarvam_key()
+    if not key:
+        raise RuntimeError("SARVAM_API_KEY is not configured")
+    headers = {"api-subscription-key": key, "Content-Type": "application/json", "Accept": "application/json"}
+    attempts = [
+        {"inputs": [chunk], "target_language_code": target_lang, "speaker": SARVAM_TTS_SPEAKER, "model": SARVAM_TTS_MODEL, "speech_sample_rate": 24000},
+        {"inputs": [chunk], "target_language_code": target_lang, "speech_sample_rate": 24000},
+        {"inputs": [chunk], "target_language_code": target_lang},
+    ]
+    last_err = ""
+    for payload in attempts:
+        req = urllib.request.Request(SARVAM_TTS_URL, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+                audios = body.get("audios") or []
+                if not audios:
+                    raise RuntimeError("Sarvam TTS returned empty audios list")
+                return base64.b64decode(audios[0])
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", errors="ignore")[:160]
+            last_err = f"Sarvam TTS HTTP {e.code}: {detail}"
+            if e.code not in (400, 422):
+                break
+    raise RuntimeError(last_err)
+
+def _sarvam_tts(text: str, lang: str, session=None) -> bytes:
+    _check(session)
+    target_lang = SARVAM_TTS_LANG.get(lang, "pa-IN")
+    t = time.perf_counter()
+    parts = []
+    for chunk in split_for_speech(text, first_max=200, max_len=450):
+        _check(session)
+        parts.append(_sarvam_tts_chunk(chunk, target_lang))
+    wav = _join_wav(parts)
+    _stage.v = {"init_ms": 0, "queue_ms": 0, "model_ms": round((time.perf_counter() - t) * 1000), "save_ms": 0}
+    return wav
+
 def _parse_threads() -> int | None:
     raw = (os.getenv("TTS_THREADS") or "").split("#")[0].strip()
     return int(raw) if raw.isdigit() and int(raw) > 0 else None
@@ -400,15 +454,20 @@ def split_for_speech(text: str, first_max: int = 110, max_len: int = 200) -> lis
 def synthesize(text: str, lang: str, session: str | None = None, warm: bool = False) -> bytes:
     return synthesize_ex(text, lang, session, warm)[0]
 
+def _voice_tag(lang: str) -> str:
+    if _use_sarvam_for(lang):
+        return f"sarvam-{SARVAM_TTS_MODEL}-{SARVAM_TTS_SPEAKER}"
+    return EDGE_VOICES.get(lang, "") if ENGINE in ("edge", "edge_tts") else MITHI_VOICE
+
 def synthesize_ex(text: str, lang: str, session: str | None = None, warm: bool = False) -> tuple[bytes, dict]:
     global _waiting
     if not (availability().get(lang) or {}).get("available"): raise RuntimeError("Natural voice is not set up for this language.")
     if len(text) > MAX_CHARS: raise RuntimeError("Text too long for natural voice.")
-    cache_engine = ENGINE
+    cache_engine = "sarvam" if _use_sarvam_for(lang) else ENGINE
     if ENGINE == "indicf5_local":
         remote_lang = (_indicf5_health().get("languages", {}).get(lang) or {})
         cache_engine = "indicf5_local" if remote_lang.get("available") else "mithi_fallback"
-    voice_tag = EDGE_VOICES.get(lang, "") if ENGINE in ("edge", "edge_tts") else MITHI_VOICE
+    voice_tag = _voice_tag(lang)
     key = hashlib.sha1(f"{CACHE_VERSION}|{cache_engine}|{voice_tag}|{lang}|{text}".encode()).hexdigest()
     with _cache_lock:
         if key in _cache: _cache.move_to_end(key); timing.emit("tts", cached=True, lang=lang, chars=len(text)); return _cache[key], {"cache": "memory", "engine": cache_engine}
@@ -432,7 +491,10 @@ def synthesize_ex(text: str, lang: str, session: str | None = None, warm: bool =
         t = time.perf_counter(); first = (_model is None and ENGINE not in ("edge", "edge_tts")); _stage.v = {}
         used = cache_engine; fallback = None
         if cache_engine == "mithi_fallback": fallback = _remote_reason(_indicf5_health(), lang)
-        if ENGINE in ("edge", "edge_tts"):
+        if _use_sarvam_for(lang):
+            out = _sarvam_tts(text, lang, session)
+            used = "sarvam"
+        elif ENGINE in ("edge", "edge_tts"):
             try:
                 out = _edge(text, lang, session)
             except Exception as edge_err:
@@ -493,8 +555,9 @@ def probe(lang: str, force: bool = False) -> dict:
         _probe[lang] = {"state": "failed", "error": av.get("reason") or "unsupported language"}; return dict(st or _probe[lang])
     _probe[lang] = {"state": "running", "error": None}
     if force:
-        voice_tag = EDGE_VOICES.get(lang, "") if ENGINE in ("edge", "edge_tts") else MITHI_VOICE
-        k = hashlib.sha1(f"{CACHE_VERSION}|{ENGINE}|{voice_tag}|{lang}|{WARMUP[lang]}".encode()).hexdigest()
+        cache_engine = "sarvam" if _use_sarvam_for(lang) else ENGINE
+        voice_tag = _voice_tag(lang)
+        k = hashlib.sha1(f"{CACHE_VERSION}|{cache_engine}|{voice_tag}|{lang}|{WARMUP[lang]}".encode()).hexdigest()
         with _cache_lock: _cache.pop(k, None)
         try: os.unlink(_disk_path(k))
         except OSError: pass

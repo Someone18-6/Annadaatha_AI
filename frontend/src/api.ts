@@ -1,14 +1,12 @@
-import type { ConversationSummary, Msg, Source, Transcript } from './types'
+import type { ConversationSummary, Msg, Source, Transcript, VisualGuideData } from './types'
 import { voiceEngine } from './speech/engineInfo'
 
 const BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '').replace(/\/$/, '')
 
 export class ApiError extends Error {
-  /** `code` is a messages.ts key (network | server | busy): the UI shows it in the farmer's language instead of the English `message`. */
   constructor(public status: number, msg: string, public code?: 'network' | 'server' | 'busy' | 'generic') { super(msg) }
 }
 
-/** Anonymous per-browser id (no account, no personal data). The server uses it so one browser can never list or open another browser's conversations. */
 export function clientId(): string {
   try {
     let id = localStorage.getItem('annadaatha-client')
@@ -16,7 +14,7 @@ export function clientId(): string {
     return id
   } catch { return memoryId }
 }
-const memoryId = Math.random().toString(36).slice(2).padEnd(12, 'x')     // storage unavailable (private window): one id per page load
+const memoryId = Math.random().toString(36).slice(2).padEnd(12, 'x')
 
 async function req(path: string, init?: RequestInit): Promise<Response> {
   let res: Response
@@ -33,12 +31,47 @@ async function req(path: string, init?: RequestInit): Promise<Response> {
 }
 const json = (body: unknown): RequestInit => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 
-// ASSUMPTION: the exact field names are not verified against the backend. These adapters accept the
-// likely variants; confirm against /openapi.json and tighten them here (the only place to edit).
 const pick = (o: any, ...keys: string[]): any => { for (const k of keys) if (o?.[k] !== undefined && o?.[k] !== null) return o[k] }
 const toSources = (raw: any): Source[] => (Array.isArray(raw) ? raw : []).map((s: any) =>
   typeof s === 'string' ? { label: s } : { label: String(pick(s, 'title', 'name', 'source', 'document', 'file') ?? 'Source'), url: pick(s, 'url', 'link') })
 const rid = () => Math.random().toString(36).slice(2)
+
+function toVisual(raw: any): VisualGuideData | null {
+  if (!raw || typeof raw !== 'object') return null
+  if (raw.mode === 'plot_plan' && Array.isArray(raw.zones) && raw.zones.length >= 2) {
+    return {
+      mode: 'plot_plan',
+      title: String(raw.title ?? 'Farm Layout Plan'),
+      dimensions: String(raw.dimensions ?? ''),
+      zones: raw.zones.map((z: any) => ({
+        name: String(z?.name ?? ''),
+        share: Number(z?.share) || 20,
+        area: String(z?.area ?? ''),
+        tip: String(z?.tip ?? ''),
+        kind: ['main', 'veg', 'border', 'soil'].includes(z?.kind) ? z.kind : 'main',
+        crop_icon: typeof z?.crop_icon === 'string' ? z.crop_icon : undefined,
+      })),
+    }
+  }
+  const items = raw.scenes ?? raw.steps
+  if ((raw.mode === 'video_guide' || raw.mode === 'field_steps') && Array.isArray(items) && items.length >= 2) {
+    return {
+      mode: 'video_guide',
+      title: String(raw.title ?? 'Field Video Guide'),
+      crop_name: String(raw.crop_name ?? ''),
+      plant_form: ['grain', 'bush', 'tall', 'root', 'broadleaf'].includes(raw.plant_form) ? raw.plant_form : 'broadleaf',
+      scenes: items.map((s: any) => ({
+        heading: String(s?.heading ?? s?.title ?? ''),
+        caption: String(s?.caption ?? s?.detail ?? ''),
+        plant_health: ['healthy', 'yellowing', 'spotted', 'wilting', 'pests'].includes(s?.plant_health) ? s.plant_health : 'healthy',
+        soil_state: ['moist', 'dry', 'waterlogged', 'raised_bed'].includes(s?.soil_state) ? s.soil_state : 'moist',
+        action: ['inspect', 'drain', 'irrigate', 'spray', 'soil_test', 'compost', 'prune', 'harvest'].includes(s?.action) ? s.action : 'inspect',
+        badge: String(s?.badge ?? s?.heading ?? s?.title ?? ''),
+      })),
+    }
+  }
+  return null
+}
 
 export interface TtsLang { available: boolean; verified: 'verified' | 'unverified' | 'running' | 'failed'; reason?: string }
 export interface TtsLatency { samples: number; fixedMs: number; msPerChar: number }
@@ -48,7 +81,6 @@ const parseLatency = (l: any): TtsLatency | null => (l && typeof l.fixed_ms === 
 export const api = {
   async health(): Promise<boolean> { try { await req('/api/health'); return true } catch { return false } },
 
-  /** Per-language server TTS state. `verified` becomes 'verified' only after a REAL synthesis produced valid, non-silent audio. */
   async ttsStatus(): Promise<TtsStatus | null> {
     try {
       const j: any = await (await req('/api/tts/status')).json()
@@ -58,13 +90,10 @@ export const api = {
     } catch { return null }
   },
 
-  /** Starts a background synthesis test for `language` (returns immediately). Poll ttsStatus() for the outcome. */
   async ttsProbe(language: string): Promise<void> { await req('/api/tts/probe', json({ language })) },
 
-  /** Tell the server a speech session is obsolete so queued chunks are not generated. Best effort. */
   ttsCancel(session: string): void { try { void fetch(BASE + '/api/tts/cancel', { ...json({ session }), keepalive: true }).catch(() => {}) } catch { /* ignore */ } },
 
-  /** Browser-side timings, logged next to the server stages. Best effort. */
   metrics(m: Record<string, unknown>): void { try { void fetch(BASE + '/api/metrics', json(m)).catch(() => {}) } catch { /* ignore */ } },
 
   async chat(message: string, conversationId: string | null, language: string, detectedLanguage?: string): Promise<{ msg: Msg; conversationId: string | null }> {
@@ -79,14 +108,14 @@ export const api = {
       mode: typeof j?.mode === 'string' ? j.mode : undefined,
       closing: ['ask', 'clarify', 'closed', 'continue'].includes(j?.closing) ? j.closing : undefined, signature: typeof j?.signature === 'string' ? j.signature : undefined,
       closingWords: j?.closing_words && typeof j.closing_words.yes === 'string' && typeof j.closing_words.no === 'string' ? { yes: j.closing_words.yes, no: j.closing_words.no } : undefined,
-      followUps: (pick(j, 'follow_up_questions', 'followups', 'follow_ups', 'suggestions') ?? []).filter((x: unknown) => typeof x === 'string') } }
+      followUps: (pick(j, 'follow_up_questions', 'followups', 'follow_ups', 'suggestions') ?? []).filter((x: unknown) => typeof x === 'string'),
+      visual: toVisual(j?.visual) } }
   },
 
-  /** The selected language is ALWAYS sent to the server and forced into Whisper. There is deliberately no 'auto' here: automatic detection needs its own explicit path. */
   async transcribe(audio: Blob, language: string, expect?: 'yes_no'): Promise<Transcript> {
     if (!language || language === 'auto') throw new ApiError(0, 'A language must be selected before speaking.')
     const fd = new FormData(); fd.append('audio', audio, audio.type.includes('mp4') ? 'speech.mp4' : 'speech.webm'); fd.append('language', language)
-    if (expect) fd.append('expect', expect)             // the closing question is open: the server accepts a clearly spoken yes / no without the review step
+    if (expect) fd.append('expect', expect)
     const j: any = await (await req('/api/transcribe', { method: 'POST', body: fd })).json()
     const num = (v: unknown) => (typeof v === 'number' && isFinite(v) ? v : null)
     return { text: String(pick(j, 'text', 'transcript', 'transcription') ?? '').trim(),
@@ -97,7 +126,6 @@ export const api = {
       uncertainReasons: Array.isArray(j?.uncertain_reasons) ? j.uncertain_reasons.filter((x: unknown) => typeof x === 'string') : [] }
   },
 
-  /** One chunk of speech from the server. `session` lets the server drop it if the farmer has moved on. */
   async speak(text: string, language: string, session?: string, signal?: AbortSignal): Promise<Blob> {
     const res = await req('/api/tts', { ...json({ text, language, session: session ?? null }), signal })
     const blob = await res.blob()

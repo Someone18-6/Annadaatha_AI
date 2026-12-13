@@ -17,7 +17,7 @@ const NAV: { id: Page; key: 'home' | 'history' | 'about'; icon: string }[] = [
 
 export default function App() {
   const [page, setPage] = useState<Page>('home')
-  const [autoSpeak, setAutoSpeak] = useState(true)   // AI speaking is ON by default; the farmer can still switch it off
+  const [autoSpeak, setAutoSpeak] = useState(true)
   const [online, setOnline] = useState<boolean | null>(null)
 
   const [language, setLanguage] = useState<LanguageCode | null>(() => {
@@ -135,6 +135,7 @@ export default function App() {
         {page === 'home' && (
           <Home
             language={language}
+            onLanguageChange={setLanguage}
             chat={chat}
             speaker={speaker}
             autoSpeak={autoSpeak}

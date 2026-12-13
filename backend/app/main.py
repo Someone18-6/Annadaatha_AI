@@ -5,12 +5,12 @@ from fastapi.responses import Response
 from . import closing, db, engine, kb, llm, retrieval, speech, timing, tts
 from .lang import LANGUAGES, SPEECH_TAGS, resolve_language
 
-logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(message)s")   # timing lines are JSON, one per line
+logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"), format="%(message)s")
 log = logging.getLogger("annadata")
 app = FastAPI(title="Annadaatha AI")
 MAX_UPLOAD = int(float(os.getenv("MAX_UPLOAD_MB", "15")) * 1024 * 1024)
 _EXT = {".webm", ".mp4", ".m4a", ".ogg", ".oga", ".wav", ".mp3", ".aac", ".flac", ".opus"}
-if os.getenv("CORS_ORIGINS"):      # normally unnecessary: nginx serves the UI and proxies /api on the same origin. Needed only for a separately hosted frontend.
+if os.getenv("CORS_ORIGINS"):
     from fastapi.middleware.cors import CORSMiddleware
     app.add_middleware(CORSMiddleware, allow_origins=[o.strip() for o in os.environ["CORS_ORIGINS"].split(",") if o.strip()], allow_methods=["GET", "POST", "DELETE"], allow_headers=["Content-Type", "X-Client-Id"])
 
@@ -45,36 +45,24 @@ def _owner(x_client_id: str | None):
     return x_client_id
 
 @app.on_event("startup")
-
 def _preload():
-    """Load Whisper in the background; pre-initialize Mithi only when it is the selected primary engine."""
     if os.getenv("WHISPER_PRELOAD", "true") != "false":
-        threading.Thread(
-            target=speech.preload,
-            daemon=True
-        ).start()
+        threading.Thread(target=speech.preload, daemon=True).start()
 
     if os.getenv("TTS_PRELOAD", "false") == "true":
-        threading.Thread(
-            target=tts.preload,
-            daemon=True
-        ).start()
+        threading.Thread(target=tts.preload, daemon=True).start()
     elif os.getenv("TTS_BACKGROUND_INIT", "true") == "true" and tts.ENGINE == "mithi":
-        threading.Thread(
-            target=tts._ensure_mithi_loaded,
-            daemon=True
-        ).start()
+        threading.Thread(target=tts._ensure_mithi_loaded, daemon=True).start()
 
-    if os.getenv("TTS_PREWARM_STATIC", "true") == "true":      # closing question / signature closing into the clip cache (background, yields to real requests, free after the first run)
+    if os.getenv("TTS_PREWARM_STATIC", "true") == "true":
         threading.Thread(target=lambda: _safe(tts.prewarm_static), daemon=True).start()
-    threading.Thread(target=lambda: _safe(retrieval.stats), daemon=True).start()      # build the knowledge indexes now, not inside the first farmer's request
-
+    threading.Thread(target=lambda: _safe(retrieval.stats), daemon=True).start()
 
 class ChatIn(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
     conversation_id: str | None = None
-    detected_language: str | None = None  # from /api/transcribe, if the message was spoken
-    language: str | None = None           # language the farmer explicitly selected (None / 'auto' = detect)
+    detected_language: str | None = None
+    language: str | None = None
 
 @app.get("/api/health")
 def health():
@@ -83,7 +71,6 @@ def health():
 
 @app.get("/api/llm/check")
 def llm_check():
-    """Makes one tiny REAL request to the configured LLM so the demo setup can be verified. Never returns the key."""
     if not llm.configured(): return {"configured": False, "ok": False, "error": "GROQ_API_KEY is not set"}
     import time as _t; t = _t.perf_counter()
     try:
@@ -98,15 +85,14 @@ def languages():
 
 @app.post("/api/transcribe")
 def transcribe(audio: UploadFile = File(...), language: str | None = Form(None), expect: str | None = Form(None)):
-    """Sync on purpose: runs in a worker thread so a slow transcription never blocks other requests (TTS chunks, health)."""
     if language in ("", "auto"): language = None
     if language is not None and language not in LANGUAGES: raise HTTPException(422, "Unsupported language")
     data = audio.file.read(MAX_UPLOAD + 1)
     if len(data) > MAX_UPLOAD: raise HTTPException(413, "That recording is too large. Please record a shorter question.")
-    if len(data) < 500: return speech.empty_result("empty", language)      # friendly 200, not an error: nothing was recorded
-    ext = os.path.splitext(audio.filename or "")[1].lower(); ext = ext if ext in _EXT else ".webm"      # the client-supplied name never reaches the file system
+    if len(data) < 500: return speech.empty_result("empty", language)
+    ext = os.path.splitext(audio.filename or "")[1].lower(); ext = ext if ext in _EXT else ".webm"
     try:
-        if expect == "yes_no" and language:                                  # recorded while "did I answer your question?" is open: a spoken yes / no
+        if expect == "yes_no" and language:
             hint = closing.HINT[language] if closing.USE_HINT else None
             return closing.apply_to_transcript(speech.transcribe(data, ext, language, prompt=hint) if hint else speech.transcribe(data, ext, language))
         return speech.transcribe(data, ext, language)
@@ -114,7 +100,7 @@ def transcribe(audio: UploadFile = File(...), language: str | None = Form(None),
         raise HTTPException(503, "The speech service is busy. Please try again in a moment.")
     except speech.AudioError:
         raise HTTPException(422, "I could not read that recording. Please try again.")
-    except ValueError as e:     # last safety net: an empty-sequence error from the model means "no speech", never a server error
+    except ValueError as e:
         if "empty sequence" in str(e): return speech.empty_result("no_speech", language)
         log.exception("transcribe failed"); raise HTTPException(503, "Speech model unavailable (download or load failed). Please type your message.")
     except ImportError:
@@ -131,7 +117,6 @@ def chat(body: ChatIn, x_client_id: str | None = Header(default=None)):
     if body.language not in (None, "", "auto") and body.language not in LANGUAGES: raise HTTPException(422, "Unsupported language")
     sel = body.language if body.language in LANGUAGES else None
     res = resolve_language(sel, text, body.detected_language); lang, source, conflict, conf = res["language"], res["source"], res["mismatch"], res["confidence"]; T = timing.Watch()
-    # Manual selection ALWAYS wins (Phase 1). If the text looks like another language we only report `language_mismatch`; the UI asks, nothing switches by itself.
     c = db.conn()
     try:
         conv = db.get_or_create(c, body.conversation_id, lang or "en", owner)
@@ -141,10 +126,10 @@ def chat(body: ChatIn, x_client_id: str | None = Header(default=None)):
         hist = db.history(c, conv["id"])
         ctx = engine.update_context(db.get_context(conv), text)
         answered = bool(conv["asked"]) and any(r == "assistant" for r, _ in hist)
-        end = closing.step(ctx, text, lang, answered)                    # "did I answer your question?" -> yes: signature closing / no: keep helping / unsure: clarify. No LLM call.
+        end = closing.step(ctx, text, lang, answered)
         if end:
             out = {"reply": end["reply"], "asked": conv["asked"], "mode": "closing", "evidence": [], "sources": [], "llm_error": None, "fallback_reason": None, "timings": {},
-                   "closing": end["state"], "speech_chunks": end["speech_chunks"], "signature": end["signature"]}
+                   "closing": end["state"], "speech_chunks": end["speech_chunks"], "signature": end["signature"], "visual": None, "follow_ups": []}
         else:
             out = engine.respond_full(hist, text, lang, conv["asked"], ctx); closing.after_answer(ctx, out, text, lang, answered)
             out["reply"] = _clean_reply(out["reply"])
@@ -160,7 +145,7 @@ def chat(body: ChatIn, x_client_id: str | None = Header(default=None)):
                 "confidence": conf, "uncertain": False, "language_changed": lang != conv["lang"],
                 "language_source": source, "selected_language": sel, "detected_language": res["detected"], "response_language": lang, "language_mismatch": conflict, "context": ctx, "speech_chunks": out.get("speech_chunks") or tts.split_for_speech(reply),
                 "closing": out.get("closing"), "signature": out.get("signature"), "closing_words": {"yes": closing.YES_WORD[lang], "no": closing.NO_WORD[lang]} if out.get("closing") in ("ask", "clarify") else None,
-                "timings": {**out.get("timings", {}), "total_ms": T.ms()}, "mode": out["mode"], "evidence": out["evidence"], "sources": out["sources"], "llm_error": out["llm_error"], "fallback_reason": out["fallback_reason"], "analysis": out.get("analysis")}
+                "timings": {**out.get("timings", {}), "total_ms": T.ms()}, "mode": out["mode"], "evidence": out["evidence"], "sources": out["sources"], "llm_error": out["llm_error"], "fallback_reason": out["fallback_reason"], "analysis": out.get("analysis"), "visual": out.get("visual"), "follow_up_questions": out.get("follow_ups") or []}
     finally:
         c.close()
 
@@ -183,11 +168,11 @@ def del_conv(cid: str, x_client_id: str | None = Header(default=None)):
 class TtsIn(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
     language: str
-    session: str | None = Field(default=None, max_length=64)   # one id per spoken answer; lets the browser cancel chunks that have not started generating
+    session: str | None = Field(default=None, max_length=64)
 
 class ProbeIn(BaseModel):
     language: str
-    wait: bool = False          # True: block until the probe finishes (diagnostic scripts). False: start in the background and return the current state.
+    wait: bool = False
 
 class CancelIn(BaseModel):
     session: str = Field(min_length=1, max_length=64)
@@ -197,7 +182,6 @@ def tts_status(): return _safe(tts.status, {"engine": tts.ENGINE, "error": "stat
 
 @app.post("/api/tts/probe")
 def tts_probe(body: ProbeIn):
-    """Real synthesis test for one language (see tts.probe). `languages[lang].verified` in /api/tts/status turns "verified" only after valid, non-silent audio was produced."""
     if body.language not in LANGUAGES: raise HTTPException(422, "Unsupported language")
     return tts.probe(body.language, force=True) if body.wait else tts.start_probe(body.language)
 
@@ -207,7 +191,6 @@ def tts_cancel(body: CancelIn):
 
 @app.post("/api/tts/plan")
 def tts_plan(body: TtsIn):
-    """How the frontend should chunk a reply for incremental playback (first chunk short)."""
     return {"chunks": tts.split_for_speech(body.text)}
 
 @app.post("/api/tts")
@@ -217,7 +200,7 @@ def tts_speak(body: TtsIn):
     try:
         wav, info = tts.synthesize_ex(body.text, body.language, session=body.session)
         h = {"X-TTS-Ms": str(round((time.perf_counter() - t) * 1000)), "X-Audio-Seconds": str(round(tts.wav_seconds(wav), 2)), "X-TTS-Cache": str(info.get("cache", "")),
-             **{f"X-TTS-{k.split('_')[0].title()}-Ms": str(v) for k, v in info.items() if k.endswith("_ms")}, "X-TTS-Engine": str(info.get("engine") or tts.ENGINE),      # what REALLY made this clip: indicf5_local | mithi_fallback | mithi | indicf5
+             **{f"X-TTS-{k.split('_')[0].title()}-Ms": str(v) for k, v in info.items() if k.endswith("_ms")}, "X-TTS-Engine": str(info.get("engine") or tts.ENGINE),
              **({"X-TTS-Fallback": "".join(c if 32 <= ord(c) < 127 else "?" for c in str(info["fallback"]))[:160]} if info.get("fallback") else {}),
              "Access-Control-Expose-Headers": "X-TTS-Ms,X-TTS-Cache,X-TTS-Queue-Ms,X-TTS-Model-Ms,X-TTS-Init-Ms,X-TTS-Engine,X-TTS-Fallback,X-Audio-Seconds"}
         return Response(wav, media_type="audio/wav", headers=h)
@@ -233,11 +216,10 @@ class ClientTimings(BaseModel):
     session: str | None = None; language: str | None = None
     record_end_to_transcript_ms: int | None = None; transcript_to_reply_ms: int | None = None
     reply_to_first_audio_ms: int | None = None; total_ms: int | None = None; voice: str | None = None
-    text_visible_ms: int | None = None; tts_generation_ms: int | None = None; playback_ms: int | None = None   # voice = engine used: device | mithi | text
+    text_visible_ms: int | None = None; tts_generation_ms: int | None = None; playback_ms: int | None = None
 
 @app.post("/api/metrics")
 def client_metrics(m: ClientTimings):
-    """Browser-side timings (recording end -> transcript -> reply -> first audible playback), logged next to the server stages."""
     timing.emit("client", **m.model_dump())
-    if m.voice == "server" and m.language and m.playback_ms is not None: tts.note_playback(m.language)    # a browser really finished playing server audio in this language
+    if m.voice == "server" and m.language and m.playback_ms is not None: tts.note_playback(m.language)
     return {"ok": True}

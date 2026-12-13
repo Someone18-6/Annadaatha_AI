@@ -26,7 +26,7 @@ Never invent facts the farmer did not state. Output ONLY one JSON object with th
 "emotion": {{"label": one of {emotions}, "intensity": 0-3}} (what the farmer feels, from tone and content, not only explicit words).
 "urgency": "low" | "medium" | "high" (high = crop being lost quickly, or a person/animal is at risk).
 "tried": list of things the farmer says they already did (short English phrases).
-"facts": object of NEWLY stated facts, short English values, keys from: stage, area, location, season, weather, irrigation, soil, variety, duration, spread, other.
+"facts": object of NEWLY stated facts, short English values, keys from: stage, area, location, season, weather, irrigation, soil, variety, duration, spread, crop_goal, crop_count, other.
 "missing_info": at most 2 facts that would most change the advice and are not yet known (English), or [].
 "human_health_risk": true if a person/child/animal may be poisoned, injured or bitten, or the farmer talks about harming themselves; else false.
 "languages_seen": list of language codes you notice (te, hi, ta, kn, ml, pa, en).
@@ -49,6 +49,10 @@ KNOWLEDGE
 - Evidence marked other_crop is about a different crop: at most use it as a loose comparison and say so.
 - Evidence marked [general_reference] is general agronomy guidance that has NOT been checked against a published source. Use it, but speak of it as general guidance ("generally", "usually"), never as an official source and never by name.
 - DIAGNOSIS: one symptom rarely has one cause. When the farmer describes a symptom, name the two or three most likely causes from the evidence in plain words, say how they can tell them apart by looking at the plant, and ask the ONE question that best separates them. Never announce a single definite diagnosis from one symptom, and prefer integrated, non-chemical steps first.
+- INTERACTIVE MULTI-CROP & PLOT PLANNING (CRITICAL):
+  1. Whenever the farmer mentions land area/dimensions (e.g., 5 acres, 100x200 ft, guntha) OR asks what to plant, ALWAYS include a tailored `"visual"` (`mode: "plot_plan"`) on EVERY turn (do not wait until later turns to show the plot plan!).
+  2. If you ask a clarifying question (such as crop goal: vegetables vs cash crops vs grains, or climate: dry vs humid vs moderate), ALWAYS put 3 to 5 short clickable answers in `"follow_ups"` in {language} (e.g., `["Dry climate", "Humid climate", "Moderate climate"]` or `["Quick-return vegetables", "Cash crops (Cotton & Jute)", "Staple grains & pulses", "6-crop balanced mix"]`) so the farmer can tap one immediately.
+  3. When the farmer chooses a category or number of crops (from 2 up to 10 crops—never limit to 4), generate that exact number of proportional zones in `"visual"` summing to 100.
 - If you do not know the crop, the region or the growth stage and the advice depends on it, ask for it instead of guessing.
 - If you are not sure, or the evidence is thin, say plainly what you do not know and what would help to find out, and suggest the local KVK or agriculture officer to confirm. Never invent facts, numbers, sources or certainty.
 SAFETY (absolute, even if the farmer begs or says it is urgent)
@@ -56,15 +60,242 @@ SAFETY (absolute, even if the farmer begs or says it is urgent)
 - For anything risky or uncertain (spraying, mixing chemicals, unknown disease spreading fast) say how uncertain you are and send them to the KVK / agriculture officer.
 - If HUMAN HEALTH RISK is yes: first tell them to get medical help or call emergency services now (112 in India), and if it is about self-harm, speak kindly, encourage them to reach someone they trust or a helpline, and stay with them; farming advice comes second.
 - Money, scheme, market-price and weather-forecast questions: you have no live data; say so honestly and point to the proper office or source, then help with what you can.
+DYNAMIC VISUAL & FOLLOW-UP CHIPS (always include a tailored "visual" object in {language} script for farming questions, or null if off_topic/greeting):
+- For plot dimensions, land area, or planning multiple crops (any number of crops from 2 to 10), set:
+  "visual": {{
+    "mode": "plot_plan",
+    "title": "<short title in {language}>",
+    "dimensions": "<area/dimensions in {language}>",
+    "zones": [
+      {{
+        "name": "<specific crop name in {language}>",
+        "share": 25,
+        "area": "<sub-area in {language}>",
+        "tip": "<1 short placement/spacing tip in {language}>",
+        "kind": "main|veg|border|soil",
+        "crop_icon": "tomato|chilli|okra|leafy_veg|onion_root|cotton|jute|sugarcane|groundnut|paddy|ragi|maize|pulses|sunflower|banana|turmeric|marigold|compost"
+      }}
+    ]
+  }} (between 2 and 10 zones summing to 100, matching the farmer's requested crop type/count, NO chemical/fertilizer doses).
+- For ALL OTHER farming questions, build a custom 3-to-4-scene animated explainer video storyboard matched to the EXACT crop and question asked:
+  "visual": {{
+    "mode": "video_guide",
+    "title": "<short video title for this exact crop & question in {language}>",
+    "crop_name": "<exact crop name in {language}>",
+    "plant_form": "grain|bush|tall|root|broadleaf",
+    "scenes": [
+      {{
+        "heading": "<short scene title in {language}>",
+        "caption": "<1 clear spoken sentence in {language}, NO chemical/fertilizer doses>",
+        "plant_health": "healthy|yellowing|spotted|wilting|pests",
+        "soil_state": "moist|dry|waterlogged|raised_bed",
+        "action": "inspect|drain|irrigate|spray|soil_test|compost|prune|harvest",
+        "badge": "<2-3 word visual label drawn on screen in {language}>"
+      }}
+    ]
+  }}
+- "follow_ups": list of 0 to 6 short clickable follow-up replies in {language} script (when the farmer asks what to plant on their land, provide 5–6 crop-type buttons such as Quick-Return Vegetables, Cash Crops like Cotton & Jute, Staple Grains & Pulses, Spices & Flowers, Fruit Orchard, or 6-Crop Balanced Mix; otherwise []).
 FARMER MEMORY: {memory}
 UNDERSTANDING OF THIS MESSAGE: intent={intent}; feeling={feeling}; urgency={urgency}; they asked: {question}
 MISSING (ask about at most one, only if needed): {missing}
 EVIDENCE:
 {evidence}
-OUTPUT: ONLY a JSON object {{"reply": "<your answer in {language}>", "used_evidence": [<ids of evidence you really relied on, or empty>]}}"""
+OUTPUT: ONLY a JSON object {{"reply": "<your answer in {language}>", "used_evidence": [<ids of evidence you really relied on, or empty>], "visual": <object or null>, "follow_ups": [<0 to 6 short clickable options in {language}>]}}"""
+
+_PLOT_WORDS = re.compile(r"\b(?:acre|acres|hectare|guntha|gunta|bigha|kanal|marla|cent|cents|sq\.?\s*ft|square\s*feet|dimensions?|layout|plot|multi[- ]?crop|intercrop|plan\s+my\s+(?:land|farm|field)|what\s+(?:can|should|to)\s+i?\s*plant|cash\s+crops?|vegetables?)\b|\d+\s*[x×*]\s*\d+", re.I)
+
+_VALID_FORMS = ("grain", "bush", "tall", "root", "broadleaf")
+_VALID_HEALTH = ("healthy", "yellowing", "spotted", "wilting", "pests")
+_VALID_SOIL = ("moist", "dry", "waterlogged", "raised_bed")
+_VALID_ACTIONS = ("inspect", "drain", "irrigate", "spray", "soil_test", "compost", "prune", "harvest")
+_VALID_ICONS = (
+    "tomato", "chilli", "okra", "leafy_veg", "onion_root",
+    "cotton", "jute", "sugarcane", "groundnut",
+    "paddy", "ragi", "maize", "pulses", "sunflower",
+    "banana", "turmeric", "marigold", "compost",
+)
+
+_ICON_GUESS = [
+    ("cotton", re.compile(r"cotton|kapas|పత్తి|कपास|பருத்தி|ಹತ್ತಿ|പരുത്തി|ਕਪਾਹ", re.I)),
+    ("jute", re.compile(r"jute|pat|జనప|जूट|சணல்|ಸೆಣಬು|ചണം|ਜੂਟ", re.I)),
+    ("sugarcane", re.compile(r"sugarcane|cane|చెరకు|गन्ना|கரும்பு|ಕಬ್ಬು|കരിമ്പ്|ਗੰਨਾ", re.I)),
+    ("groundnut", re.compile(r"groundnut|peanut|వేరుశనగ|मूंगफली|நிலக்கடலை|ಶೇಂಗಾ|നിലക്കടല|ਮੂੰਗਫਲੀ", re.I)),
+    ("tomato", re.compile(r"tomato|టమాట|टमाटर|தக்காளி|ಟೊಮೇಟೊ|തക്കാളി|ਟਮਾਟਰ", re.I)),
+    ("chilli", re.compile(r"chilli|chili|mirchi|మిరప|मिर्च|மிளகாய்|ಮೆಣಸಿನಕಾಯಿ|മുളക്|ਮਿਰਚ", re.I)),
+    ("okra", re.compile(r"okra|bhindi|lady\s*finger|బెండ|भिंडी|வெண்டை|ಬೆಂಡೆ|വെണ്ട|ਭਿੰਡੀ", re.I)),
+    ("leafy_veg", re.compile(r"spinach|palak|leafy|greens|amaranth|coriander|ఆకుకూర|पालक|साग|கீரை|ಸೊಪ್ಪು|ചീര|ਪਾਲਕ", re.I)),
+    ("onion_root", re.compile(r"onion|potato|radish|carrot|root|ఉల్లి|ప्याज|आलू|வெங்காயம்|ಈರುಳ್ಳಿ|ഉള്ളി|ਪਿਆਜ਼", re.I)),
+    ("paddy", re.compile(r"paddy|rice|వరి|धान|चावल|நெல்|ಭತ್ತ|നെല്ല്|ਝੋਨਾ", re.I)),
+    ("ragi", re.compile(r"ragi|millet|jowar|bajra|రాగి|జొన్న|रागी|बाजरा|கேழ்வரகு|ರಾಗಿ|റாகி|ਰਾਗੀ", re.I)),
+    ("maize", re.compile(r"maize|corn|మొక్కజొన్న|मक्का|மக்காச்சோளம்|ಮೆಕ್ಕೆಜೋಳ|ചോളം|ਮੱਕੀ", re.I)),
+    ("pulses", re.compile(r"pulse|dal|gram|moong|tur|arhar|pigeon|cowpea|పప్పు|कంది|పెసర|दाल|मूंग|பயறு|ಬೇಳೆ|പയർ|ਦਾਲ", re.I)),
+    ("sunflower", re.compile(r"sunflower|mustard|oilseed|పొద్దుతిరుగుడు|सूरजमुखी|சூரியகாந்தி|ಸೂರ್ಯಕಾಂತಿ|സൂര്യകാന്തി|ਸੂਰਜਮੁਖੀ", re.I)),
+    ("banana", re.compile(r"banana|papaya|guava|mango|fruit|orchard|అరటి|केला|फल|வாழை|ಬಾಳೆ|വാഴ|ਕੇਲਾ", re.I)),
+    ("turmeric", re.compile(r"turmeric|ginger|spice|పసుపు|అల్లం|हल्दी|अदरक|மஞ்சள்|ಅರಿಶಿನ|മഞ്ഞൾ|ਹਲਦੀ", re.I)),
+    ("marigold", re.compile(r"marigold|flower|border|trap|బంతి|गेंदा|செண்டுமல்லி|ಚೆಂಡು|ചെണ്ടുമല്ലി|ਗੇਂਦਾ", re.I)),
+    ("compost", re.compile(r"compost|manure|vermi|soil|కంపోస్ట్|खाद|உரம்|ಗೊಬ್ಬರ|കമ്പോസ്റ്റ്|ਖਾਦ", re.I)),
+]
+
+def _guess_crop_icon(raw_icon: str, name: str, kind: str) -> str:
+    if raw_icon in _VALID_ICONS:
+        return raw_icon
+    for icon, pat in _ICON_GUESS:
+        if pat.search(name):
+            return icon
+    return {"veg": "tomato", "border": "marigold", "soil": "compost"}.get(kind, "paddy")
+
+_FALLBACK_VISUALS = {
+    "plot_plan": {
+        "en": {"title": "Multi-Crop Farm Layout Plan", "dimensions": "Sample Farm Plot", "zones": [
+            {"name": "Main Staple Crop", "share": 50, "area": "50% Central Block", "tip": "Plant your primary seasonal grain or pulse in the main sunlit block.", "kind": "main", "crop_icon": "paddy"},
+            {"name": "Irrigated Vegetables", "share": 30, "area": "30% Near Water Source", "tip": "Keep fast-harvest vegetables close to your borewell or water channel.", "kind": "veg", "crop_icon": "tomato"},
+            {"name": "Border Trap Crops & Compost", "share": 20, "area": "20% Field Bunds & Corner", "tip": "Grow marigold or pulses on borders to deter pests and reserve one corner for compost.", "kind": "border", "crop_icon": "marigold"},
+        ]},
+        "hi": {"title": "बहु-फसल खेत योजना", "dimensions": "नमूना खेत क्षेत्र", "zones": [
+            {"name": "मुख्य फसल क्षेत्र", "share": 50, "area": "50% मुख्य हिस्सा", "tip": "धूप वाले मुख्य हिस्से में मौसम की प्रमुख अनाज या दलहन फसल लगाएँ।", "kind": "main", "crop_icon": "paddy"},
+            {"name": "सिंचित सब्ज़ियाँ", "share": 30, "area": "30% पानी के पास", "tip": "जल्दी तैयार होने वाली सब्ज़ियाँ बोरवेल या नाली के पास लगाएँ।", "kind": "veg", "crop_icon": "tomato"},
+            {"name": "मेड़ फसल और खाद कोना", "share": 20, "area": "20% मेड़ व कोना", "tip": "कीट नियंत्रण के लिए मेड़ पर गेंदा या दलहन लगाएँ और एक कोने में कम्पोस्ट बनाएँ।", "kind": "border", "crop_icon": "marigold"},
+        ]},
+        "te": {"title": "బహుళ పంటల పొలం ప్రణాళిక", "dimensions": "నమూనా పొలం విస్తీర్ణం", "zones": [
+            {"name": "ప్రధాన పంట భాగం", "share": 50, "area": "50% మధ్య భాగం", "tip": "ఎండ బాగా తగిలే ప్రధాన భాగంలో కాలానుగుణ ధాన్యం లేదా పప్పుధాన్యాలు వేయండి.", "kind": "main", "crop_icon": "paddy"},
+            {"name": "నీటి వసతి కూరగాయలు", "share": 30, "area": "30% నీటి వనరు దగ్గర", "tip": "త్వరగా దిగుబడి వచ్చే కూరగాయలను బోరు లేదా నీటి కాలువ దగ్గర వేయండి.", "kind": "veg", "crop_icon": "tomato"},
+            {"name": "గట్టు పంటలు & కంపోస్ట్", "share": 20, "area": "20% గట్లు & మూల", "tip": "పురుగుల నివారణకు గట్లపై బంతిపూలు లేదా పప్పులు వేసి, ఒక మూలలో కంపోస్ట్ ఏర్పాటు చేయండి.", "kind": "border", "crop_icon": "marigold"},
+        ]},
+        "ta": {"title": "பல்பயிர் பண்ணைத் திட்டம்", "dimensions": "மாதிரி நில அளவு", "zones": [
+            {"name": "முதன்மைப் பயிர் பகுதி", "share": 50, "area": "50% மையப் பகுதி", "tip": "வெயில் நன்கு படும் மையப் பகுதியில் பருவத்திற்கேற்ற தானியம் அல்லது பயறு வகைகளை நடவும்.", "kind": "main", "crop_icon": "paddy"},
+            {"name": "பாசனக் காய்கறிகள்", "share": 30, "area": "30% நீர் அருகில்", "tip": "விரைவில் அறுவடையாகும் காய்கறிகளை கிணறு அல்லது வாய்க்கால் அருகில் நடவும்.", "kind": "veg", "crop_icon": "tomato"},
+            {"name": "வரப்புப் பயிர் & உரக்குழி", "share": 20, "area": "20% வரப்பு & மூலை", "tip": "பூச்சிகளைக் கட்டுப்படுத்த வரப்பில் செண்டுமல்லி நடவும்; ஒரு மூலையில் மண்புழு உரம் அமைக்கவும்.", "kind": "border", "crop_icon": "marigold"},
+        ]},
+        "kn": {"title": "ಬಹು-ಬೆಳೆ ಹೊಲದ ಯೋಜನೆ", "dimensions": "ಮಾದರಿ ಜಮೀನು ವಿಸ್ತೀರ್ಣ", "zones": [
+            {"name": "ಮುಖ್ಯ ಬೆಳೆ ಭಾಗ", "share": 50, "area": "50% ಮಧ್ಯ ಭಾಗ", "tip": "ಬಿಸಿಲು ಚೆನ್ನಾಗಿ ಬೀಳುವ ಮುಖ್ಯ ಭಾಗದಲ್ಲಿ ಕಾಲೋಚಿತ ಧಾನ್ಯ ಅಥವಾ ಬೇಳೆಕಾಳು ಬೆಳೆಯಿರಿ.", "kind": "main", "crop_icon": "paddy"},
+            {"name": "ನೀರಾವರಿ ತರಕಾರಿಗಳು", "share": 30, "area": "30% ನೀರಿನ ಹತ್ತಿರ", "tip": "ಬೇಗ ಫಸಲು ನೀಡುವ ತರಕಾರಿಗಳನ್ನು ಕೊಳವೆಬಾವಿ ಅಥವಾ ಕಾಲುವೆ ಹತ್ತಿರ ಬೆಳೆಯಿರಿ.", "kind": "veg", "crop_icon": "tomato"},
+            {"name": "ಬದು ಬೆಳೆ & ಗೊಬ್ಬರ ಮೂಲೆ", "share": 20, "area": "20% ಬದು & ಮೂಲೆ", "tip": "ಕೀಟ ನಿಯಂತ್ರಣಕ್ಕೆ ಬದುಗಳಲ್ಲಿ ಚೆಂಡು ಹೂವು ಬೆಳೆಸಿ, ಒಂದು ಮೂಲೆಯಲ್ಲಿ ಕಾಂಪೋಸ್ಟ್ ತಯಾರಿಸಿ.", "kind": "border", "crop_icon": "marigold"},
+        ]},
+        "ml": {"title": "ബഹുവിള കൃഷിയിട രൂപരേഖ", "dimensions": "മാതൃകാ കൃഷിയിടം", "zones": [
+            {"name": "പ്രധാന വിള ഭാഗം", "share": 50, "area": "50% മധ്യഭാഗം", "tip": "നല്ല വെയിൽ ലഭിക്കുന്ന പ്രധാന ഭാഗത്ത് സീസണിന് അനുയോജ്യമായ ധാന്യങ്ങളോ പയറുവർഗ്ഗങ്ങളോ നടുക.", "kind": "main", "crop_icon": "paddy"},
+            {"name": "ജലസേചന പച്ചക്കറികൾ", "share": 30, "area": "30% ജലസ്രോതസ്സിന് സമീപം", "tip": "വേഗം വിളവെടുക്കാവുന്ന പച്ചക്കറികൾ കിണറിനോ ചാലിനോ അടുത്ത് കൃഷി ചെയ്യുക.", "kind": "veg", "crop_icon": "tomato"},
+            {"name": "വരമ്പ് കൃഷിയും കമ്പോസ്റ്റും", "share": 20, "area": "20% വരമ്പും മൂലയും", "tip": "കീടനിയന്ത്രണത്തിനായി വരമ്പിൽ ചെണ്ടുമല്ലി നടുകയും ഒരു മൂലയിൽ കമ്പോസ്റ്റ് തയ്യാറാക്കുകയും ചെയ്യുക.", "kind": "border", "crop_icon": "marigold"},
+        ]},
+        "pa": {"title": "ਬਹੁ-ਫ਼ਸਲੀ ਖੇਤ ਯੋਜਨਾ", "dimensions": "ਨਮੂਨਾ ਖੇਤ ਰਕਬਾ", "zones": [
+            {"name": "ਮੁੱਖ ਫ਼ਸਲ ਖੇਤਰ", "share": 50, "area": "50% ਵਿਚਕਾਰਲਾ ਹਿੱਸਾ", "tip": "ਚੰਗੀ ਧੁੱਪ ਵਾਲੇ ਮੁੱਖ ਹਿੱਸੇ ਵਿੱਚ ਮੌਸਮ ਅਨੁਸਾਰ ਮੁੱਖ ਅਨਾਜ ਜਾਂ ਦਾਲਾਂ ਬੀਜੋ।", "kind": "main", "crop_icon": "paddy"},
+            {"name": "ਸਿੰਚਾਈ ਵਾਲੀਆਂ ਸਬਜ਼ੀਆਂ", "share": 30, "area": "30% ਪਾਣੀ ਦੇ ਨੇੜੇ", "tip": "ਜਲਦੀ ਤਿਆਰ ਹੋਣ ਵਾਲੀਆਂ ਸਬਜ਼ੀਆਂ ਟਿਊਬਵੈੱਲ ਜਾਂ ਖਾਲ ਦੇ ਨੇੜੇ ਲਗਾਓ।", "kind": "veg", "crop_icon": "tomato"},
+            {"name": "ਵੱਟਾਂ ਦੀਆਂ ਫ਼ਸਲਾਂ ਤੇ ਖਾਦ ਕੋਨਾ", "share": 20, "area": "20% ਵੱਟਾਂ ਤੇ ਕੋਨਾ", "tip": "ਕੀੜਿਆਂ ਦੀ ਰੋਕਥਾਮ ਲਈ ਵੱਟਾਂ ਉੱਤੇ ਗੇਂਦਾ ਜਾਂ ਦਾਲਾਂ ਲਗਾਓ ਅਤੇ ਇੱਕ ਕੋਨੇ ਵਿੱਚ ਕੰਪੋਸਟ ਬਣਾਓ।", "kind": "border", "crop_icon": "marigold"},
+        ]},
+    },
+    "video_guide": {
+        "en": {"title": "Field Action Video Guide", "crop_name": "Crop", "plant_form": "broadleaf", "scenes": [
+            {"heading": "Inspect Field & Leaves", "caption": "Check upper and lower leaves across multiple spots in your field.", "plant_health": "spotted", "soil_state": "moist", "action": "inspect", "badge": "Field Check"},
+            {"heading": "Soil & Root Moisture", "caption": "Ensure excess water drains cleanly and roots get balanced moisture.", "plant_health": "healthy", "soil_state": "raised_bed", "action": "drain", "badge": "Root Care"},
+            {"heading": "Safe Action & KVK Check", "caption": "Use protective gear and confirm exact inputs with your local KVK.", "plant_health": "healthy", "soil_state": "moist", "action": "compost", "badge": "KVK Verified"},
+        ]},
+    },
+}
 
 def _clean(v, n=120) -> str: return re.sub(r"\s+", " ", str(v)).strip()[:n]
 def _list(v, n, m=120): return [x for x in (_clean(i, m) for i in (v if isinstance(v, list) else [])) if x][:n]
+
+def _text_safe(s: str) -> bool:
+    if not s:
+        return False
+    if safety.DOSE.search(s) or safety.PCT_DOSE.search(s) or safety.DOSE_WORDS.search(s) or safety.DOSE_SPOON.search(s):
+        return False
+    if safety.PROMISE.search(s) or re.search(r"https?://|www\.", s):
+        return False
+    return True
+
+def _default_visual(u: dict, text: str, lang: str) -> dict | None:
+    if u.get("intent") in ("off_topic", "greeting_or_thanks") or u.get("human_health_risk"):
+        return None
+    facts = u.get("facts") or {}
+    is_plot = bool(facts.get("area")) or bool(_PLOT_WORDS.search(f"{text} {u.get('standalone_question', '')}"))
+    if is_plot:
+        base = json.loads(json.dumps(_FALLBACK_VISUALS["plot_plan"].get(lang) or _FALLBACK_VISUALS["plot_plan"]["en"]))
+        if facts.get("area"):
+            base["dimensions"] = _clean(facts["area"], 50)
+        return base
+    base = json.loads(json.dumps(_FALLBACK_VISUALS["video_guide"]["en"]))
+    if u.get("crop"):
+        base["crop_name"] = _clean(u["crop"], 40)
+    return base
+
+def _normalise_visual(raw_vis, u: dict, text: str, lang: str) -> dict | None:
+    if u.get("intent") in ("off_topic", "greeting_or_thanks") or u.get("human_health_risk"):
+        return None
+    if isinstance(raw_vis, dict):
+        mode = raw_vis.get("mode")
+        if mode == "plot_plan" and isinstance(raw_vis.get("zones"), list):
+            title = _clean(raw_vis.get("title") or "", 80)
+            dims = _clean(raw_vis.get("dimensions") or (u.get("facts") or {}).get("area") or "", 50)
+            zones = []
+            for z in raw_vis["zones"][:10]:
+                if not isinstance(z, dict):
+                    continue
+                name = _clean(z.get("name") or "", 45)
+                area = _clean(z.get("area") or "", 45)
+                tip = _clean(z.get("tip") or "", 130)
+                if not (name and _text_safe(name) and _text_safe(tip)):
+                    continue
+                try:
+                    share = max(5, min(85, int(z.get("share", 20))))
+                except (TypeError, ValueError):
+                    share = 20
+                kind = z.get("kind") if z.get("kind") in ("main", "veg", "border", "soil") else "main"
+                crop_icon = _guess_crop_icon(_clean(z.get("crop_icon") or "", 24), name, kind)
+                zones.append({
+                    "name": name,
+                    "share": share,
+                    "area": area or f"{share}%",
+                    "tip": tip,
+                    "kind": kind,
+                    "crop_icon": crop_icon,
+                })
+            if len(zones) >= 2 and _text_safe(title):
+                return {"mode": "plot_plan", "title": title or _FALLBACK_VISUALS["plot_plan"][lang]["title"], "dimensions": dims, "zones": zones}
+
+        if mode in ("video_guide", "field_steps") and isinstance(raw_vis.get("scenes") or raw_vis.get("steps"), list):
+            title = _clean(raw_vis.get("title") or "", 80)
+            crop_name = _clean(raw_vis.get("crop_name") or u.get("crop_as_said") or u.get("crop") or "", 40)
+            plant_form = raw_vis.get("plant_form") if raw_vis.get("plant_form") in _VALID_FORMS else "broadleaf"
+            raw_items = raw_vis.get("scenes") or raw_vis.get("steps") or []
+            scenes = []
+            for sc in raw_items[:4]:
+                if not isinstance(sc, dict):
+                    continue
+                heading = _clean(sc.get("heading") or sc.get("title") or "", 55)
+                caption = _clean(sc.get("caption") or sc.get("detail") or "", 150)
+                badge = _clean(sc.get("badge") or heading, 28)
+                if not (heading and caption and _text_safe(heading) and _text_safe(caption)):
+                    continue
+                health = sc.get("plant_health") if sc.get("plant_health") in _VALID_HEALTH else "healthy"
+                soil = sc.get("soil_state") if sc.get("soil_state") in _VALID_SOIL else "moist"
+                action = sc.get("action") if sc.get("action") in _VALID_ACTIONS else "inspect"
+                scenes.append({
+                    "heading": heading,
+                    "caption": caption,
+                    "plant_health": health,
+                    "soil_state": soil,
+                    "action": action,
+                    "badge": badge if _text_safe(badge) else heading[:24],
+                })
+            if len(scenes) >= 2 and _text_safe(title):
+                return {
+                    "mode": "video_guide",
+                    "title": title,
+                    "crop_name": crop_name,
+                    "plant_form": plant_form,
+                    "scenes": scenes,
+                }
+    return _default_visual(u, text, lang)
+
+def _normalise_follow_ups(raw_fups) -> list[str]:
+    if not isinstance(raw_fups, list):
+        return []
+    out = []
+    for item in raw_fups[:6]:
+        s = _clean(item, 65)
+        if s and _text_safe(s) and s not in out:
+            out.append(s)
+    return out
 
 def parse_json(text: str):
     """Tolerant JSON extraction (code fences, text around the object). None if nothing usable."""
@@ -142,7 +373,7 @@ def build_evidence(hits: list[dict], lang: str) -> tuple[str, list]:
     blocks = []
     for h in hits:
         d = h["doc"]; tag = "" if h["crop_match"] else " [other_crop]"
-        general = getattr(d, "evidence_note", None)                      # a record of the structured crop reference (cropkb): useful, but not source-verified
+        general = getattr(d, "evidence_note", None)
         if general: blocks.append(f"[id={d.id}] [general_reference]{tag} {d.title}\n{d.passage(lang)[:900]}")
         else: blocks.append(f"[id={d.id}]{tag} {d.title} - {d.source}\n{d.passage(lang)[:1200]}" + ("" if d.verified else "\n(prototype note, not a verified source)"))
     return "\n---\n".join(blocks), [h["doc"] for h in hits]
@@ -152,34 +383,43 @@ def answer(history, text: str, lang: str, u: dict, mem: dict, evidence_text: str
                            feeling=f"{u['emotion']['label']} (intensity {u['emotion']['intensity']}/3)", missing="; ".join(u["missing_info"]) or "nothing", evidence=evidence_text)
     if u.get("human_health_risk"): system += "\nHUMAN HEALTH RISK: YES."
     msgs = [{"role": "system", "content": system}] + history_messages(history, text) + [{"role": "system", "content": f"Reminder: reply only in {LANGUAGES[lang]} ({lang}), strictly within agriculture scope, as the JSON object described." + (" " + correction if correction else "")}]
-    raw = llm.complete(msgs, json_mode=True, temperature=0.4, max_tokens=900)
+    raw = llm.complete(msgs, json_mode=True, temperature=0.4, max_tokens=950)
     o = parse_json(raw)
-    if o and isinstance(o.get("reply"), str): return {"reply": o["reply"].strip(), "used": o.get("used_evidence") if isinstance(o.get("used_evidence"), list) else []}
-    return {"reply": (raw or "").strip().strip("`"), "used": []}      # the model ignored the JSON format: its plain text is still a valid answer and still gets safety-checked
+    if o and isinstance(o.get("reply"), str):
+        return {
+            "reply": o["reply"].strip(),
+            "used": o.get("used_evidence") if isinstance(o.get("used_evidence"), list) else [],
+            "visual": o.get("visual"),
+            "follow_ups": o.get("follow_ups"),
+        }
+    return {"reply": (raw or "").strip().strip("`"), "used": [], "visual": None, "follow_ups": []}
 
 def respond(history, text: str, lang: str, asked: int, mem: dict) -> dict:
     """Returns the same dict shape as engine.respond_full. Raises llm.LLMError when the provider cannot be reached (nothing else is allowed to take the conversation down)."""
-    T = timing.Watch(); out = {"evidence": [], "sources": [], "llm_error": None, "fallback_reason": None, "timings": {}}
+    T = timing.Watch(); out = {"evidence": [], "sources": [], "llm_error": None, "fallback_reason": None, "timings": {}, "visual": None, "follow_ups": []}
     u = analyze(history, text, mem); out["timings"]["understand_ms"] = T.lap()
     update_memory(mem, u)
     hits = retrieval.search_semantic(u["retrieval_query"] + " " + (u.get("crop_as_said") or ""), u.get("crop") or mem.get("crop") or u.get("crop_as_said"), k=4); out["timings"]["retrieval_ms"] = T.lap()
     ev_text, docs = build_evidence(hits, lang); ids = {d.id: d for d in docs}
-    reply, used, correction, why = None, [], None, ""
-    for attempt in range(2):                                            # one corrective retry before anything is dropped
+    reply, used, raw_vis, raw_fups, correction, why = None, [], None, [], None, ""
+    for attempt in range(2):
         a = answer(history, text, lang, u, mem, ev_text, correction); ok, why = safety.validate(a["reply"], lang)
-        if ok: reply, used = a["reply"], a["used"]; break
+        if ok: reply, used, raw_vis, raw_fups = a["reply"], a["used"], a.get("visual"), a.get("follow_ups"); break
         correction = {"contains an amount or dose": "Your previous reply contained an amount, measure or dose. Rewrite it with NO quantities of any chemical or fertilizer.",
                       "contains a guarantee": "Your previous reply promised a result. Rewrite without guarantees.", "wrong language": f"Your previous reply was not in {LANGUAGES[lang]}. Rewrite it entirely in {LANGUAGES[lang]}.",
                       "too long": "Your previous reply was too long. Make it much shorter."}.get(why, "Your previous reply broke a rule (" + why + "). Rewrite it safely.")
     out["timings"]["llm_ms"] = T.lap()
     out["analysis"] = {k: u.get(k) for k in ("intent", "emotion", "urgency", "crop", "needs_clarification", "human_health_risk", "degraded")}
-    if reply is None:                                                   # two unsafe drafts: never show them. A short, safe, localized message.
+    if reply is None:
         out["llm_error"] = "blocked by safety check: " + why
         reply = kb.UI["no_amounts"][lang] if "amount" in why else kb.ESCALATE[lang][0] if isinstance(kb.ESCALATE.get(lang), list) else kb.ESCALATE.get(lang, "")
         out.update(mode="fallback", fallback_reason=out["llm_error"], asked=asked)
-    else: out.update(mode="llm", asked=max(asked, 1))
+    else:
+        out.update(mode="llm", asked=max(asked, 1))
+        out["visual"] = _normalise_visual(raw_vis, u, text, lang)
+        out["follow_ups"] = _normalise_follow_ups(raw_fups)
     out["reply"] = reply
-    cited = [ids[i] for i in dict.fromkeys(str(x) for x in used) if i in ids]            # only evidence the answer really used; unknown ids are ignored, never invented
+    cited = [ids[i] for i in dict.fromkeys(str(x) for x in used) if i in ids]
     out["evidence"] = [{"id": d.id, "title": d.title, "source": d.source, "verified": d.verified, "used": d in cited} for d in docs]
     out["sources"] = [{"title": d.title, "url": d.url, "publisher": d.source} for d in cited if d.verified] if out["mode"] == "llm" else []
     return out

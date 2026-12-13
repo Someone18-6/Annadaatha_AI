@@ -9,7 +9,7 @@ export default {
         ink: '#2B3040',
       },
       fontFamily: {
-        sans: ['"Noto Sans"', '"Noto Sans Devanagari"', '"Noto Sans Telugu"', '"Noto Sans Tamil"', '"Noto Sans Kannada"', '"Noto Sans Malayalam"', 'sans-serif'],
+        sans: ['"Noto Sans"', '"Noto Sans Devanagari"', '"Noto Sans Telugu"', '"Noto Sans Tamil"', '"Noto Sans Kannada"', '"Noto Sans Malayalam"', '"Noto Sans Gurmukhi"', 'sans-serif'],
         display: ['Fraunces', '"Noto Sans"', 'serif'],
       },
       boxShadow: {
